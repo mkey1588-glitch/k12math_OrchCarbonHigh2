@@ -16,12 +16,12 @@ const NuminaShell: React.FC = () => {
   } = useGame();
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#050814] text-slate-100 select-none">
-      {/* Overworld View (unmounted when ConceptChamber is open to keep only 1 WebGL context active) */}
+    <div className="relative flex flex-col w-screen h-screen overflow-hidden bg-[#050814] text-slate-100 select-none">
+      {/* Overworld View (TopCommandBar sits in flow above main so nothing occludes at any viewport) */}
       {!activeConcept && (
         <>
           <TopCommandBar />
-          <main className="w-full h-full">
+          <main className="flex-1 min-h-0 relative overflow-hidden">
             {overworldView === 'atlas3d' ? (
               <AstralAtlas3D />
             ) : (

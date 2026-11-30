@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "verify:curriculum": "tsx scripts/verifyCurriculum.ts"
+    "verify:curriculum": "tsx scripts/verifyCurriculum.ts",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test",
+    "test": "pnpm run verify:curriculum && pnpm run test:unit && pnpm run test:e2e"
   },
   "dependencies": {
     "canvas-confetti": "^1.9.3",
@@ -18,9 +21,11 @@
     "three": "^0.176.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.59.0",
     "@tailwindcss/vite": "^4.1.0",
     "@types/canvas-confetti": "^1.9.0",
     "@types/katex": "^0.16.8",
+    "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@types/three": "^0.176.0",
@@ -28,6 +33,7 @@
     "tailwindcss": "^4.1.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vite": "^6.3.5"
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
   }
 }

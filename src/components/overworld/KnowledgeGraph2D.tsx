@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, GitBranch, Layers, Search, Sparkles, Star, Waypoints } from 'lucide-react';
 import { ALL_CONCEPTS, getConceptById, GRAPH_INDEX } from '../../data/curriculumIndex';
 import { STAGES_META, STRAND_ORDER, STRANDS_META } from '../../data/stagesMetadata';
@@ -18,8 +18,10 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
     progress,
     stageFilter,
     strandFilter,
+    selectedConceptId,
     pathStartId,
     pathTargetId,
+    setSelectedConceptId,
     setPathStartId,
     setPathTargetId,
     setActiveConceptId,
@@ -27,8 +29,38 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
 
   const [mode, setMode] = useState<'matrix' | 'pathfinder'>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string>('g8-pythagoras');
   const [showBridges, setShowBridges] = useState(true);
+
+  const selectedId = selectedConceptId;
+  const setSelectedId = setSelectedConceptId;
+
+  const matchingConcepts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return ALL_CONCEPTS.filter((c) => {
+      const matchesFilter =
+        (stageFilter === 'all' || c.stage === stageFilter) &&
+        (strandFilter === 'all' || c.strand === strandFilter);
+      const matchesSearch =
+        !q ||
+        c.title.toLowerCase().includes(q) ||
+        c.subtitle.toLowerCase().includes(q) ||
+        c.summary.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q);
+      return matchesFilter && matchesSearch;
+    });
+  }, [searchQuery, stageFilter, strandFilter]);
+
+  const matchingSet = useMemo(
+    () => new Set(matchingConcepts.map((c) => c.id)),
+    [matchingConcepts]
+  );
+
+  // Keep selectedId synchronized with active search/filters so Title & Launch button always agree
+  useEffect(() => {
+    if (matchingConcepts.length > 0 && !matchingSet.has(selectedId)) {
+      setSelectedId(matchingConcepts[0].id);
+    }
+  }, [matchingConcepts, matchingSet, selectedId, setSelectedId]);
 
   const nodeCoords = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>();
@@ -90,14 +122,15 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
   ];
 
   return (
-    <div className="w-full h-full pt-[152px] md:pt-[116px] pb-4 px-4 flex flex-col gap-3 bg-[#050814] overflow-hidden">
+    <div className="w-full h-full pt-2 pb-3 px-2 sm:px-4 flex flex-col gap-2.5 bg-[#050814] overflow-hidden">
       {/* Top Sub-bar */}
-      <div className="glass-panel rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2">
+      <div className="glass-panel rounded-2xl px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
+            aria-pressed={mode === 'matrix'}
             onClick={() => setMode('matrix')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+            className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
               mode === 'matrix'
                 ? 'bg-cyan-500 text-slate-950'
                 : 'bg-slate-800/80 text-slate-300 hover:text-white'
@@ -108,8 +141,9 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
           </button>
           <button
             type="button"
+            aria-pressed={mode === 'pathfinder'}
             onClick={() => setMode('pathfinder')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+            className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
               mode === 'pathfinder'
                 ? 'bg-amber-400 text-slate-950'
                 : 'bg-slate-800/80 text-slate-300 hover:text-white'
@@ -118,7 +152,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
             <Waypoints className="w-3.5 h-3.5" />
             Concept Bridge Pathfinder
           </button>
-          <label className="ml-2 flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+          <label className="ml-1 hidden sm:flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={showBridges}
@@ -129,19 +163,50 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
           </label>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative">
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="relative flex-1 sm:flex-initial">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              aria-label="Filter concepts"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter concepts..."
-              className="bg-slate-900/90 border border-slate-700/70 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 w-48"
+              className="bg-slate-900/90 border border-slate-700/70 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 w-full sm:w-48"
             />
           </div>
         </div>
       </div>
+
+      {/* Matching Concepts Quick Strip (ensures filtered & keyboard selection at 390x844 and desktop) */}
+      {mode === 'matrix' && (
+        <div
+          aria-label="Matching Topics"
+          className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5 shrink-0"
+        >
+          <span className="text-[11px] font-semibold text-slate-400 whitespace-nowrap shrink-0">
+            Matches ({matchingConcepts.length}):
+          </span>
+          {matchingConcepts.map((c) => {
+            const active = selectedId === c.id;
+            return (
+              <button
+                key={`match-${c.id}`}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedId(c.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap border cursor-pointer shrink-0 transition ${
+                  active
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-300 font-bold'
+                    : 'bg-slate-900/80 text-slate-200 border-slate-700 hover:border-cyan-400/50'
+                }`}
+              >
+                {c.grade === 'K' ? 'K' : `G${c.grade}`} · {c.title}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Pathfinder Controls Bar */}
       {mode === 'pathfinder' && (
@@ -194,7 +259,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
 
       {/* Main Split: Scrollable Matrix Canvas + Inspector Sidebar */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-hidden">
-        <div className="flex-1 glass-panel rounded-2xl overflow-auto custom-scrollbar relative">
+        <div className="flex-1 min-h-[160px] glass-panel rounded-2xl overflow-auto custom-scrollbar relative">
           <div style={{ width: svgWidth, height: svgHeight }} className="relative">
             {/* Grade Header Columns */}
             {ALL_GRADES.map((g, colIdx) => (
@@ -322,13 +387,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
             {ALL_CONCEPTS.map((c) => {
               const pos = nodeCoords.get(c.id);
               if (!pos) return null;
-              const matchesSearch =
-                !searchQuery.trim() ||
-                c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                c.summary.toLowerCase().includes(searchQuery.toLowerCase());
-              const matchesFilter =
-                (stageFilter === 'all' || c.stage === stageFilter) &&
-                (strandFilter === 'all' || c.strand === strandFilter);
+              const isMatch = matchingSet.has(c.id);
 
               const isSelected = selectedId === c.id;
               const inPath = mode === 'pathfinder' && pathNodeSet.has(c.id);
@@ -338,14 +397,15 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
               const stageColor = STAGES_META[c.stage].primaryColor;
 
               const dimmed =
-                !matchesSearch ||
-                !matchesFilter ||
+                !isMatch ||
                 (mode === 'pathfinder' && !inPath);
 
               return (
                 <button
                   key={c.id}
                   type="button"
+                  tabIndex={dimmed ? -1 : 0}
+                  aria-hidden={dimmed}
                   onClick={() => setSelectedId(c.id)}
                   onDoubleClick={() => setActiveConceptId(c.id)}
                   style={{
@@ -363,7 +423,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
                       : `${stageColor}55`,
                   }}
                   className={`absolute rounded-xl px-2.5 py-2 glass-card border text-left transition-all cursor-pointer hover:scale-105 ${
-                    dimmed ? 'opacity-25' : 'opacity-100'
+                    dimmed ? 'opacity-25 pointer-events-none' : 'opacity-100'
                   } ${isSelected ? 'ring-2 ring-cyan-400 shadow-lg shadow-cyan-500/20 z-20' : 'z-10'}`}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1">
@@ -393,7 +453,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
         </div>
 
         {/* Right Logical Lineage / Pathfinder Inspector */}
-        <div className="w-full lg:w-96 glass-panel rounded-2xl p-4 flex flex-col overflow-y-auto custom-scrollbar shrink-0">
+        <div className="w-full lg:w-96 max-h-[48vh] lg:max-h-none glass-panel rounded-2xl p-3.5 sm:p-4 flex flex-col overflow-y-auto custom-scrollbar shrink-0">
           {mode === 'pathfinder' ? (
             <>
               <div className="flex items-center gap-2 text-amber-300 font-bold text-sm mb-1">
@@ -459,11 +519,12 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
 
               <button
                 type="button"
+                data-testid="matrix-launch-chamber"
                 onClick={() => setActiveConceptId(selectedConcept.id)}
-                className="w-full py-2.5 mb-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2.5 mb-3 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Sparkles className="w-4 h-4" />
-                Launch Multi-Dimensional Chamber
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Launch Chamber: {selectedConcept.title}</span>
               </button>
 
               <div className="space-y-3 text-xs">

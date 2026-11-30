@@ -17,6 +17,7 @@ import { UnderstandView } from './UnderstandView';
 import { InteractiveLab2D } from './InteractiveLab2D';
 import { InteractiveModel3D } from './InteractiveModel3D';
 import { ChallengeArena } from './ChallengeArena';
+import { EvidenceBanner } from './EvidenceBanner';
 import { audioEngine } from '../../utils/audioEngine';
 
 interface ConceptChamberProps {
@@ -180,8 +181,9 @@ export const ConceptChamber: React.FC<ConceptChamberProps> = ({ concept }) => {
       </div>
 
       {/* Main Scrollable Dimension Viewport */}
-      <main className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-4 md:px-6 pt-5">
+      <main className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-3 sm:px-4 md:px-6 pt-4">
         <div className="max-w-6xl mx-auto">
+          <EvidenceBanner concept={concept} />
           {activeChamberTab === 'lens' && (
             <UnderstandView concept={concept} onSwitchTab={(t) => switchTab(t)} />
           )}

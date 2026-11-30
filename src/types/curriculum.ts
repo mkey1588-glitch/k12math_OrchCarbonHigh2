@@ -165,6 +165,7 @@ export interface ChallengeQuestion {
   hint: string;
   explanation: string;
   prerequisiteRescueId?: string;
+  tailoredWrongFeedback?: Record<number, string>;
 }
 
 export interface Sim2DConfig {
@@ -199,6 +200,7 @@ export interface ConceptNode {
   sim2d: Sim2DConfig;
   model3d: Model3DConfig;
   challenges: ChallengeQuestion[];
+  transferBank?: ChallengeQuestion[];
   prerequisites: DependencyEdge[];
   bridges: CrossStrandBridge[];
   position3D?: [number, number, number];
@@ -243,6 +245,22 @@ export type OverworldView = 'atlas3d' | 'matrix2d' | 'pathfinder';
 
 export type DimensionKey = 'lens' | 'sim2d' | 'model3d' | 'quest';
 
+export type TransferOutcomeStatus =
+  | 'unstarted'
+  | 'misconception_flagged'
+  | 'assisted_practice'
+  | 'transfer_verified';
+
+export interface ConceptEvidence {
+  status: TransferOutcomeStatus;
+  misconceptionCount: number;
+  assistedCorrectionCount: number;
+  transferVerified: boolean;
+  transferItemId?: string;
+  pendingTransferIndex: number | null;
+  lastFeedbackSummary?: string;
+}
+
 export interface PlayerProgressState {
   starsByConcept: Record<string, number>;
   xp: number;
@@ -250,6 +268,7 @@ export interface PlayerProgressState {
   currentStreak: number;
   bestStreak: number;
   exploredDimensions: Record<string, DimensionKey[]>;
+  conceptEvidence: Record<string, ConceptEvidence>;
   bossClearedByStage: Record<string, boolean>;
   unlockAllMode: boolean;
   soundEnabled: boolean;

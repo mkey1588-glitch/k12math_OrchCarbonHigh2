@@ -10,36 +10,57 @@ import {
 import { ALL_CONCEPTS, getConceptById, GRAPH_INDEX } from '../data/curriculumIndex';
 import { audioEngine } from '../utils/audioEngine';
 import { findConceptualPath } from '../utils/dependencyGraph';
+import {
+  applyBossCleared,
+  applyDimensionExplored,
+  applyQuestComplete,
+  applyQuestionAttempt,
+  applyStreakUpdate,
+  DEFAULT_PROGRESS,
+  loadProgressFromStorage,
+  normalizeProgressState,
+  PROGRESS_STORAGE_KEY,
+  QuestionAttemptInput,
+} from './progressReducer';
 
-const STORAGE_KEY = 'numina_k12_save_v1';
-
-const DEFAULT_PROGRESS: PlayerProgressState = {
-  starsByConcept: {},
-  xp: 0,
-  insightShards: 0,
-  currentStreak: 0,
-  bestStreak: 0,
-  exploredDimensions: {},
-  bossClearedByStage: {},
-  unlockAllMode: true,
-  soundEnabled: true,
-  hasSeenWelcome: false,
-};
-
-function loadProgress(): PlayerProgressState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PROGRESS;
-    const parsed = JSON.parse(raw) as Partial<PlayerProgressState>;
-    return { ...DEFAULT_PROGRESS, ...parsed };
-  } catch {
-    return DEFAULT_PROGRESS;
+function readInitialRouteState(): {
+  view: OverworldView;
+  conceptId: string | null;
+  tab: DimensionKey;
+  selectedId: string;
+} {
+  if (typeof window === 'undefined') {
+    return { view: 'atlas3d', conceptId: null, tab: 'lens', selectedId: 'g3-fractions-intro' };
   }
+  const params = new URLSearchParams(window.location.search);
+  const rawView = params.get('view');
+  const view: OverworldView =
+    rawView === 'matrix2d' || rawView === 'pathfinder' || rawView === 'atlas3d'
+      ? rawView
+      : 'atlas3d';
+
+  const rawConcept = params.get('concept');
+  const validConcept = rawConcept && getConceptById(rawConcept) ? rawConcept : null;
+
+  const rawTab = params.get('tab');
+  const tab: DimensionKey =
+    rawTab === 'lens' || rawTab === 'sim2d' || rawTab === 'model3d' || rawTab === 'quest'
+      ? rawTab
+      : 'lens';
+
+  const rawSelected = params.get('selected');
+  const selectedId =
+    rawSelected && getConceptById(rawSelected)
+      ? rawSelected
+      : validConcept ?? 'g3-fractions-intro';
+
+  return { view, conceptId: validConcept, tab, selectedId };
 }
 
 interface GameContextValue {
   progress: PlayerProgressState;
   activeConcept: ConceptNode | null;
+  selectedConceptId: string;
   activeChamberTab: DimensionKey;
   overworldView: OverworldView;
   stageFilter: CognitiveStageId | 'all';
@@ -57,6 +78,7 @@ interface GameContextValue {
   nextRecommendedConcept: ConceptNode;
   isConceptUnlocked: (conceptId: string) => boolean;
   setActiveConceptId: (id: string | null, initialTab?: DimensionKey) => void;
+  setSelectedConceptId: (id: string) => void;
   setActiveChamberTab: (tab: DimensionKey) => void;
   setOverworldView: (view: OverworldView) => void;
   setStageFilter: (stage: CognitiveStageId | 'all') => void;
@@ -67,7 +89,11 @@ interface GameContextValue {
   setPathTargetId: (id: string) => void;
   setActiveBossStage: (stage: CognitiveStageId | null) => void;
   setShowWelcomeModal: (open: boolean) => void;
-  recordDimensionExplored: (conceptId: string, dim: DimensionKey) => void;
+  recordDimensionExplored: (conceptId: string, dim: DimensionKey) => boolean;
+  recordQuestionAttempt: (input: QuestionAttemptInput) => {
+    outcome: 'misconception' | 'assisted_practice' | 'transfer_verified' | 'standard_correct';
+    newlyVerifiedTransfer: boolean;
+  };
   recordQuestComplete: (conceptId: string, starsEarned: number, xpEarned: number) => void;
   recordBossCleared: (stageId: CognitiveStageId, xpEarned: number) => void;
   incrementStreak: (correct: boolean) => void;
@@ -89,10 +115,13 @@ const RANKS = [
 ];
 
 export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [progress, setProgress] = useState<PlayerProgressState>(loadProgress);
-  const [activeConceptId, setActiveConceptIdState] = useState<string | null>(null);
-  const [activeChamberTab, setActiveChamberTab] = useState<DimensionKey>('lens');
-  const [overworldView, setOverworldView] = useState<OverworldView>('atlas3d');
+  const initialRoute = useMemo(() => readInitialRouteState(), []);
+
+  const [progress, setProgress] = useState<PlayerProgressState>(loadProgressFromStorage);
+  const [activeConceptId, setActiveConceptIdState] = useState<string | null>(initialRoute.conceptId);
+  const [selectedConceptId, setSelectedConceptIdState] = useState<string>(initialRoute.selectedId);
+  const [activeChamberTab, setActiveChamberTab] = useState<DimensionKey>(initialRoute.tab);
+  const [overworldView, setOverworldView] = useState<OverworldView>(initialRoute.view);
   const [stageFilter, setStageFilter] = useState<CognitiveStageId | 'all'>('all');
   const [strandFilter, setStrandFilter] = useState<StrandId | 'all'>('all');
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -100,16 +129,76 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pathStartId, setPathStartId] = useState<string>('k-counting');
   const [pathTargetId, setPathTargetId] = useState<string>('g12-integrals');
   const [activeBossStage, setActiveBossStage] = useState<CognitiveStageId | null>(null);
-  const [showWelcomeModal, setShowWelcomeModal] = useState<boolean>(() => !loadProgress().hasSeenWelcome);
+  const [showWelcomeModal, setShowWelcomeModal] = useState<boolean>(
+    () => !loadProgressFromStorage().hasSeenWelcome && !initialRoute.conceptId
+  );
+
+  // Persist progress atomically & keep audio synced
+  const updateProgress = useCallback(
+    (updater: (prev: PlayerProgressState) => PlayerProgressState) => {
+      setProgress((prev) => {
+        const next = updater(prev);
+        if (next === prev) return prev;
+        try {
+          localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     audioEngine.setEnabled(progress.soundEnabled);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+      localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(progress));
     } catch {
-      // Ignore quota errors
+      // Ignore
     }
   }, [progress]);
+
+  // Multi-tab live sync via storage & window focus events
+  useEffect(() => {
+    const syncFromStorage = () => {
+      const latest = loadProgressFromStorage();
+      setProgress((prev) => {
+        const prevJson = JSON.stringify(prev);
+        const nextJson = JSON.stringify(latest);
+        return prevJson === nextJson ? prev : normalizeProgressState(latest);
+      });
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === PROGRESS_STORAGE_KEY) {
+        syncFromStorage();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', syncFromStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', syncFromStorage);
+    };
+  }, []);
+
+  // Sync URL query params for reproducible reload across views & chambers
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams();
+    if (overworldView !== 'atlas3d') {
+      params.set('view', overworldView);
+    }
+    if (activeConceptId) {
+      params.set('concept', activeConceptId);
+      params.set('tab', activeChamberTab);
+    } else if (selectedConceptId && selectedConceptId !== 'g3-fractions-intro') {
+      params.set('selected', selectedConceptId);
+    }
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [overworldView, activeConceptId, activeChamberTab, selectedConceptId]);
 
   const activeConcept = useMemo(
     () => (activeConceptId ? getConceptById(activeConceptId) ?? null : null),
@@ -127,103 +216,103 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [progress.unlockAllMode, progress.starsByConcept]
   );
 
+  const setSelectedConceptId = useCallback((id: string) => {
+    if (getConceptById(id)) {
+      setSelectedConceptIdState(id);
+    }
+  }, []);
+
   const setActiveConceptId = useCallback((id: string | null, initialTab: DimensionKey = 'lens') => {
     setActiveConceptIdState(id);
     if (id) {
+      setSelectedConceptIdState(id);
       setActiveChamberTab(initialTab);
       audioEngine.playClick();
     }
   }, []);
 
-  const recordDimensionExplored = useCallback((conceptId: string, dim: DimensionKey) => {
-    setProgress((prev) => {
-      const existing = prev.exploredDimensions[conceptId] ?? [];
-      if (existing.includes(dim)) return prev;
-      audioEngine.playDiscovery();
-      return {
-        ...prev,
-        xp: prev.xp + 25,
-        insightShards: prev.insightShards + 1,
-        exploredDimensions: {
-          ...prev.exploredDimensions,
-          [conceptId]: [...existing, dim],
-        },
-      };
-    });
-  }, []);
+  const recordDimensionExplored = useCallback(
+    (conceptId: string, dim: DimensionKey): boolean => {
+      let wasAdded = false;
+      updateProgress((prev) => {
+        const res = applyDimensionExplored(prev, conceptId, dim);
+        wasAdded = res.added;
+        if (res.added) audioEngine.playDiscovery();
+        return res.nextState;
+      });
+      return wasAdded;
+    },
+    [updateProgress]
+  );
+
+  const recordQuestionAttempt = useCallback(
+    (input: QuestionAttemptInput) => {
+      let result: {
+        outcome: 'misconception' | 'assisted_practice' | 'transfer_verified' | 'standard_correct';
+        newlyVerifiedTransfer: boolean;
+      } = { outcome: 'standard_correct', newlyVerifiedTransfer: false };
+
+      updateProgress((prev) => {
+        const res = applyQuestionAttempt(prev, input);
+        result = {
+          outcome: res.outcome,
+          newlyVerifiedTransfer: res.newlyVerifiedTransfer,
+        };
+        return res.nextState;
+      });
+      return result;
+    },
+    [updateProgress]
+  );
 
   const recordQuestComplete = useCallback(
     (conceptId: string, starsEarned: number, xpEarned: number) => {
-      setProgress((prev) => {
-        const prevStars = prev.starsByConcept[conceptId] ?? 0;
-        const bestStars = Math.max(prevStars, starsEarned);
-        const dims = prev.exploredDimensions[conceptId] ?? [];
-        const updatedDims = dims.includes('quest') ? dims : [...dims, 'quest' as DimensionKey];
-        return {
-          ...prev,
-          starsByConcept: {
-            ...prev.starsByConcept,
-            [conceptId]: bestStars,
-          },
-          xp: prev.xp + xpEarned,
-          insightShards: prev.insightShards + starsEarned * 2,
-          exploredDimensions: {
-            ...prev.exploredDimensions,
-            [conceptId]: updatedDims,
-          },
-        };
-      });
+      updateProgress((prev) => applyQuestComplete(prev, conceptId, starsEarned, xpEarned));
     },
-    []
+    [updateProgress]
   );
 
-  const recordBossCleared = useCallback((stageId: CognitiveStageId, xpEarned: number) => {
-    setProgress((prev) => ({
-      ...prev,
-      xp: prev.xp + xpEarned,
-      insightShards: prev.insightShards + 10,
-      bossClearedByStage: {
-        ...prev.bossClearedByStage,
-        [stageId]: true,
-      },
-    }));
-  }, []);
+  const recordBossCleared = useCallback(
+    (stageId: CognitiveStageId, xpEarned: number) => {
+      updateProgress((prev) => applyBossCleared(prev, stageId, xpEarned));
+    },
+    [updateProgress]
+  );
 
-  const incrementStreak = useCallback((correct: boolean) => {
-    setProgress((prev) => {
-      const nextStreak = correct ? prev.currentStreak + 1 : 0;
-      return {
-        ...prev,
-        currentStreak: nextStreak,
-        bestStreak: Math.max(prev.bestStreak, nextStreak),
-      };
-    });
-  }, []);
+  const incrementStreak = useCallback(
+    (correct: boolean) => {
+      updateProgress((prev) => applyStreakUpdate(prev, correct));
+    },
+    [updateProgress]
+  );
 
   const toggleUnlockAllMode = useCallback(() => {
     audioEngine.playClick();
-    setProgress((prev) => ({ ...prev, unlockAllMode: !prev.unlockAllMode }));
-  }, []);
+    updateProgress((prev) => ({ ...prev, unlockAllMode: !prev.unlockAllMode }));
+  }, [updateProgress]);
 
   const toggleSound = useCallback(() => {
-    setProgress((prev) => {
+    updateProgress((prev) => {
       const next = !prev.soundEnabled;
       audioEngine.setEnabled(next);
       if (next) audioEngine.playClick();
       return { ...prev, soundEnabled: next };
     });
-  }, []);
+  }, [updateProgress]);
 
-  const dismissWelcome = useCallback((open: boolean) => {
-    setShowWelcomeModal(open);
-    if (!open) {
-      setProgress((prev) => (prev.hasSeenWelcome ? prev : { ...prev, hasSeenWelcome: true }));
-    }
-  }, []);
+  const dismissWelcome = useCallback(
+    (open: boolean) => {
+      setShowWelcomeModal(open);
+      if (!open) {
+        updateProgress((prev) => (prev.hasSeenWelcome ? prev : { ...prev, hasSeenWelcome: true }));
+      }
+    },
+    [updateProgress]
+  );
 
   const resetProgress = useCallback(() => {
-    setProgress({ ...DEFAULT_PROGRESS, hasSeenWelcome: true });
-  }, []);
+    updateProgress(() => ({ ...DEFAULT_PROGRESS, hasSeenWelcome: true }));
+  }, [updateProgress]);
 
   const totalStars = useMemo(
     () => Object.values(progress.starsByConcept).reduce((acc, s) => acc + s, 0),
@@ -240,7 +329,6 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return unplayed ?? ALL_CONCEPTS[0];
   }, [progress.starsByConcept, isConceptUnlocked]);
 
-  // Keep pathStart/Target valid
   useEffect(() => {
     const path = findConceptualPath(pathStartId, pathTargetId, GRAPH_INDEX);
     if (path.length === 0 && pathStartId !== pathTargetId) {
@@ -253,6 +341,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         progress,
         activeConcept,
+        selectedConceptId,
         activeChamberTab,
         overworldView,
         stageFilter,
@@ -270,6 +359,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nextRecommendedConcept,
         isConceptUnlocked,
         setActiveConceptId,
+        setSelectedConceptId,
         setActiveChamberTab,
         setOverworldView,
         setStageFilter,
@@ -281,6 +371,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveBossStage,
         setShowWelcomeModal: dismissWelcome,
         recordDimensionExplored,
+        recordQuestionAttempt,
         recordQuestComplete,
         recordBossCleared,
         incrementStreak,

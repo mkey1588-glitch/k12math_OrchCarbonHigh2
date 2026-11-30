@@ -2,6 +2,18 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Play, Sparkles } from 'lucide-react';
 import { Sim2DProps, useHiDPICanvas } from './EarlyLabs2D';
 import { audioEngine } from '../../../utils/audioEngine';
+import {
+  clampRectCount,
+  clampUpperLimit,
+  computeRiemannExperiment,
+  INTEGRAL_MAX_B,
+  INTEGRAL_MAX_RECTS,
+  INTEGRAL_METHOD_LABELS,
+  INTEGRAL_METHODS,
+  INTEGRAL_MIN_B,
+  INTEGRAL_MIN_RECTS,
+  IntegrationMethod,
+} from '../../../utils/riemannCalc';
 
 // 7. Coordinate Grapher (Quadrant 1, Linear, Systems, Quadratic Projectile, Exponential/Log)
 export const CoordinateGrapherSim: React.FC<Sim2DProps> = ({ concept, onInteract }) => {
@@ -775,24 +787,45 @@ export const CalculusLabSim: React.FC<Sim2DProps> = ({ concept, onInteract }) =>
 
   const [xPos, setXPos] = useState(Number(concept.sim2d.presetParams.xPos ?? 1.2));
   const [hStep, setHStep] = useState(Number(concept.sim2d.presetParams.hStep ?? 1.0));
-  const [nRects, setNRects] = useState(Number(concept.sim2d.presetParams.nRects ?? 8));
-  const [upperB, setUpperB] = useState(Number(concept.sim2d.presetParams.upperBound ?? 3.0));
-  const [rule, setRule] = useState<'left' | 'midpoint' | 'right'>('midpoint');
+  const [nRects, setNRects] = useState(() =>
+    clampRectCount(Number(concept.sim2d.presetParams.nRects ?? 8))
+  );
+  const [upperB, setUpperB] = useState(() =>
+    clampUpperLimit(Number(concept.sim2d.presetParams.upperBound ?? 3.0))
+  );
+  const initialRule = String(concept.sim2d.presetParams.rule ?? 'midpoint') as IntegrationMethod;
+  const [rule, setRule] = useState<IntegrationMethod>(
+    INTEGRAL_METHODS.includes(initialRule) ? initialRule : 'midpoint'
+  );
 
-  // Smooth curve f(x) = 0.25 x^2 + 0.6
+  // Smooth curve f(x) = 0.35 x^2 + 0.5
   const f = (x: number) => 0.35 * x * x + 0.5;
   const fPrime = (x: number) => 0.7 * x;
-  const exactIntegral = (b: number) => (0.35 / 3) * b * b * b + 0.5 * b;
+
+  const riemann = useMemo(
+    () => computeRiemannExperiment({ nRects, upperB, method: rule }),
+    [nRects, upperB, rule]
+  );
 
   useHiDPICanvas(
     canvasRef,
     (ctx, w, h) => {
-      const ox = 54;
-      const oy = h - 38;
-      const sx = (w - 84) / 4.2;
-      const sy = (h - 74) / 6.5;
+      const ox = 48;
+      const oy = h - 34;
+      const sx = (w - 76) / 4.2;
+      const sy = (h - 68) / 6.5;
       const toX = (x: number) => ox + x * sx;
       const toY = (y: number) => oy - y * sy;
+
+      // Subtle gridlines
+      ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx <= 4; gx++) {
+        ctx.beginPath();
+        ctx.moveTo(toX(gx), 16);
+        ctx.lineTo(toX(gx), oy);
+        ctx.stroke();
+      }
 
       // Axes
       ctx.strokeStyle = '#64748b';
@@ -804,35 +837,67 @@ export const CalculusLabSim: React.FC<Sim2DProps> = ({ concept, onInteract }) =>
       ctx.lineTo(ox, h - 16);
       ctx.stroke();
 
+      // Axis ticks
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      for (let gx = 0; gx <= 4; gx++) {
+        ctx.fillText(String(gx), toX(gx), oy + 14);
+      }
+      ctx.textAlign = 'left';
+
       if (subMode === 'integral') {
-        const dx = upperB / nRects;
-        let riemannSum = 0;
-        for (let i = 0; i < nRects; i++) {
-          const xL = i * dx;
-          const sampleX = rule === 'left' ? xL : rule === 'right' ? xL + dx : xL + dx * 0.5;
-          const heightVal = f(sampleX);
-          riemannSum += heightVal * dx;
-          const rx = toX(xL);
-          const rw = dx * sx;
-          const rh = heightVal * sy;
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
-          ctx.strokeStyle = 'rgba(125, 211, 252, 0.75)';
-          ctx.lineWidth = 1;
-          ctx.fillRect(rx, oy - rh, rw, rh);
-          ctx.strokeRect(rx, oy - rh, rw, rh);
+        if (riemann.upperB === 0) {
+          // Valid zero-width interval marker at x = 0
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(toX(0), oy);
+          ctx.lineTo(toX(0), toY(f(0)));
+          ctx.stroke();
+
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(toX(0), toY(f(0)), 5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          for (const slice of riemann.slices) {
+            const xL = toX(slice.xLeft);
+            const xR = toX(slice.xRight);
+
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.30)';
+            ctx.strokeStyle = 'rgba(125, 211, 252, 0.80)';
+            ctx.lineWidth = riemann.nRects > 60 ? 0.6 : 1.1;
+
+            if (riemann.method === 'trapezoid') {
+              ctx.beginPath();
+              ctx.moveTo(xL, oy);
+              ctx.lineTo(xL, toY(slice.yLeft));
+              ctx.lineTo(xR, toY(slice.yRight));
+              ctx.lineTo(xR, oy);
+              ctx.closePath();
+              ctx.fill();
+              ctx.stroke();
+            } else {
+              const topY = toY(slice.sampleY);
+              const rectW = Math.max(0.5, xR - xL);
+              const rectH = oy - topY;
+              ctx.fillRect(xL, topY, rectW, rectH);
+              ctx.strokeRect(xL, topY, rectW, rectH);
+            }
+          }
         }
 
-        const exact = exactIntegral(upperB);
         ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 12px JetBrains Mono, monospace';
+        ctx.font = 'bold 11px JetBrains Mono, monospace';
         ctx.fillText(
-          `Riemann Sum (${nRects} rects) = ${riemannSum.toFixed(4)}  |  Exact ∫ = ${exact.toFixed(4)}  |  Err = ${Math.abs(exact - riemannSum).toFixed(4)}`,
-          24,
-          24
+          `${riemann.methodLabel} (N=${riemann.nRects}, ${riemann.intervalText}) ≈ ${riemann.approxFormatted} | Exact=${riemann.exactFormatted} | Err=${riemann.errorFormatted}`,
+          20,
+          22
         );
       }
 
-      // Function Curve
+      // Function Curve f(x) = 0.35x^2 + 0.5
       ctx.strokeStyle = '#facc15';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -892,49 +957,168 @@ export const CalculusLabSim: React.FC<Sim2DProps> = ({ concept, onInteract }) =>
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-4 bg-slate-900/80 p-3 rounded-xl border border-slate-800 text-xs">
+      <div className="flex flex-wrap items-center gap-3 sm:gap-4 bg-slate-900/80 p-3 rounded-xl border border-slate-800 text-xs">
         {subMode === 'derivative' ? (
           <>
-            <label className="flex items-center gap-2">
+            <label htmlFor="deriv-x-slider" className="flex items-center gap-2">
               Point x: <strong className="text-emerald-300 font-mono">{xPos.toFixed(1)}</strong>
-              <input type="range" min={0.2} max={3.0} step={0.1} value={xPos} onChange={(e) => { onInteract(); setXPos(Number(e.target.value)); }} className="accent-emerald-400" />
+              <input
+                id="deriv-x-slider"
+                aria-label="Point x"
+                type="range"
+                min={0.2}
+                max={3.0}
+                step={0.1}
+                value={xPos}
+                onChange={(e) => {
+                  onInteract();
+                  setXPos(Number(e.target.value));
+                }}
+                className="accent-emerald-400"
+              />
             </label>
-            <label className="flex items-center gap-2">
+            <label htmlFor="deriv-h-slider" className="flex items-center gap-2">
               Step h → 0: <strong className="text-pink-300 font-mono">{hStep.toFixed(2)}</strong>
-              <input type="range" min={0.02} max={1.5} step={0.02} value={hStep} onChange={(e) => { onInteract(); setHStep(Number(e.target.value)); }} className="accent-pink-400" />
+              <input
+                id="deriv-h-slider"
+                aria-label="Step h"
+                type="range"
+                min={0.02}
+                max={1.5}
+                step={0.02}
+                value={hStep}
+                onChange={(e) => {
+                  onInteract();
+                  setHStep(Number(e.target.value));
+                }}
+                className="accent-pink-400"
+              />
             </label>
           </>
         ) : (
           <>
-            <label className="flex items-center gap-2">
-              Rectangles N: <strong className="text-cyan-300 font-mono">{nRects}</strong>
-              <input type="range" min={2} max={100} step={1} value={nRects} onChange={(e) => { onInteract(); setNRects(Number(e.target.value)); }} className="accent-cyan-400" />
-            </label>
-            <label className="flex items-center gap-2">
-              Upper Limit b: <strong className="text-amber-300 font-mono">{upperB.toFixed(1)}</strong>
-              <input type="range" min={1} max={3.8} step={0.2} value={upperB} onChange={(e) => { onInteract(); setUpperB(Number(e.target.value)); }} className="accent-amber-400" />
-            </label>
-            <div className="flex gap-1">
-              {(['left', 'midpoint', 'right'] as const).map((r) => (
+            <div className="flex items-center gap-2">
+              <label htmlFor="calculus-n-slider" className="text-slate-200 whitespace-nowrap">
+                Rectangles N: <strong className="text-cyan-300 font-mono">{riemann.nRects}</strong>
+              </label>
+              <input
+                id="calculus-n-slider"
+                aria-label="Rectangles N"
+                type="range"
+                min={INTEGRAL_MIN_RECTS}
+                max={INTEGRAL_MAX_RECTS}
+                step={1}
+                value={riemann.nRects}
+                onChange={(e) => {
+                  onInteract();
+                  setNRects(clampRectCount(Number(e.target.value)));
+                }}
+                className="accent-cyan-400 w-28 sm:w-36"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="calculus-b-slider" className="text-slate-200 whitespace-nowrap">
+                Upper Limit b: <strong className="text-amber-300 font-mono">{riemann.upperB.toFixed(1)}</strong>
+              </label>
+              <input
+                id="calculus-b-slider"
+                aria-label="Upper Limit b"
+                type="range"
+                min={INTEGRAL_MIN_B}
+                max={INTEGRAL_MAX_B}
+                step={0.1}
+                value={riemann.upperB}
+                onChange={(e) => {
+                  onInteract();
+                  setUpperB(clampUpperLimit(Number(e.target.value)));
+                }}
+                className="accent-amber-400 w-28 sm:w-36"
+              />
+            </div>
+
+            <div role="group" aria-label="Approximation Method" className="flex flex-wrap gap-1.5">
+              {INTEGRAL_METHODS.map((m) => (
                 <button
-                  key={r}
+                  key={m}
                   type="button"
+                  aria-pressed={rule === m}
                   onClick={() => {
                     onInteract();
-                    setRule(r);
+                    setRule(m);
                   }}
-                  className={`px-2.5 py-1 rounded-lg capitalize font-bold cursor-pointer ${
-                    rule === r ? 'bg-cyan-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                  className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer focus-visible:outline-2 focus-visible:outline-cyan-300 ${
+                    rule === m
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
                   }`}
                 >
-                  {r}
+                  {INTEGRAL_METHOD_LABELS[m]}
                 </button>
               ))}
             </div>
           </>
         )}
       </div>
-      <canvas ref={canvasRef} className="w-full h-72 rounded-2xl bg-slate-950/85 border border-slate-800" />
+
+      {subMode === 'integral' && (
+        <div
+          data-testid="calculus-results"
+          className="rounded-2xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-2.5"
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+            <div className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Function</div>
+              <div data-testid="calc-function" className="font-mono font-bold text-amber-300 mt-0.5">
+                f(x) = {riemann.formulaText}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Interval</div>
+              <div data-testid="calc-interval" className="font-mono font-bold text-white mt-0.5">
+                {riemann.intervalText}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                {riemann.methodLabel} (N={riemann.nRects})
+              </div>
+              <div data-testid="calc-approx" className="font-mono font-bold text-cyan-300 mt-0.5">
+                {riemann.approxFormatted}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Exact Integral</div>
+              <div data-testid="calc-exact" className="font-mono font-bold text-emerald-300 mt-0.5">
+                {riemann.exactFormatted}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-900/90 border border-slate-800 px-2.5 py-2 col-span-2 sm:col-span-1">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Absolute Error</div>
+              <div data-testid="calc-error" className="font-mono font-bold text-rose-300 mt-0.5">
+                {riemann.errorFormatted}
+              </div>
+            </div>
+          </div>
+
+          <p data-testid="calc-explanation" className="text-xs text-slate-300 leading-relaxed">
+            {riemann.explanationText}
+          </p>
+          <div role="status" aria-live="polite" className="sr-only">
+            {riemann.liveSummary}
+          </div>
+        </div>
+      )}
+
+      <canvas
+        ref={canvasRef}
+        aria-label={
+          subMode === 'integral'
+            ? `Riemann sum visualization of ${riemann.formulaText} on ${riemann.intervalText}`
+            : 'Derivative secant and tangent visualization'
+        }
+        className="w-full h-64 sm:h-72 rounded-2xl bg-slate-950/85 border border-slate-800"
+      />
     </div>
   );
 };

@@ -661,15 +661,17 @@ export const FractionVisualSim: React.FC<Sim2DProps> = ({ concept, onInteract })
   const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
   const lcmDen = (denA * denB) / gcd(denA, denB);
   const sumNum = numA * (lcmDen / denA) + numB * (lcmDen / denB);
+  const shadedPct = ((numA / denA) * 100).toFixed(1);
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-        <div className="flex gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+        <div role="group" aria-label="Fraction Lab Mode" className="flex flex-wrap gap-1.5">
           {(['equivalence', 'add', 'multiply'] as const).map((m) => (
             <button
               key={m}
               type="button"
+              aria-pressed={subMode === m}
               onClick={() => {
                 onInteract();
                 setSubMode(m);
@@ -684,45 +686,184 @@ export const FractionVisualSim: React.FC<Sim2DProps> = ({ concept, onInteract })
         </div>
 
         <div className="flex flex-wrap gap-3 text-xs">
-          <label className="flex items-center gap-1.5">
-            A: <strong className="text-cyan-300 font-mono">{numA}/{denA}</strong>
-            <input type="range" min={1} max={denA} value={Math.min(numA, denA)} onChange={(e) => { onInteract(); setNumA(Number(e.target.value)); }} className="w-16 accent-cyan-400" />
-            <input type="range" min={2} max={6} value={denA} onChange={(e) => { onInteract(); const d = Number(e.target.value); setDenA(d); if (numA > d) setNumA(d); }} className="w-16 accent-cyan-400" />
-          </label>
           {subMode === 'equivalence' ? (
-            <label className="flex items-center gap-1.5">
-              Cut Multiplier k: <strong className="text-amber-300 font-mono">×{eqMult}</strong>
-              <input type="range" min={1} max={4} value={eqMult} onChange={(e) => { onInteract(); setEqMult(Number(e.target.value)); }} className="w-20 accent-amber-400" />
-            </label>
+            <>
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="fraction-numerator" className="text-slate-200 whitespace-nowrap">
+                  Numerator: <strong className="text-cyan-300 font-mono">{numA}</strong>
+                </label>
+                <input
+                  id="fraction-numerator"
+                  aria-label="Numerator"
+                  type="range"
+                  min={1}
+                  max={denA}
+                  value={Math.min(numA, denA)}
+                  onChange={(e) => {
+                    onInteract();
+                    setNumA(Number(e.target.value));
+                  }}
+                  className="w-20 accent-cyan-400"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="fraction-denominator" className="text-slate-200 whitespace-nowrap">
+                  Denominator: <strong className="text-cyan-300 font-mono">{denA}</strong>
+                </label>
+                <input
+                  id="fraction-denominator"
+                  aria-label="Denominator"
+                  type="range"
+                  min={2}
+                  max={8}
+                  value={denA}
+                  onChange={(e) => {
+                    onInteract();
+                    const d = Number(e.target.value);
+                    setDenA(d);
+                    if (numA > d) setNumA(d);
+                  }}
+                  className="w-20 accent-cyan-400"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="fraction-multiplier" className="text-slate-200 whitespace-nowrap">
+                  Multiplier: <strong className="text-amber-300 font-mono">×{eqMult}</strong>
+                </label>
+                <input
+                  id="fraction-multiplier"
+                  aria-label="Equivalence Multiplier"
+                  type="range"
+                  min={1}
+                  max={4}
+                  value={eqMult}
+                  onChange={(e) => {
+                    onInteract();
+                    setEqMult(Number(e.target.value));
+                  }}
+                  className="w-20 accent-amber-400"
+                />
+              </div>
+            </>
           ) : (
-            <label className="flex items-center gap-1.5">
-              B: <strong className="text-amber-300 font-mono">{numB}/{denB}</strong>
-              <input type="range" min={1} max={denB} value={Math.min(numB, denB)} onChange={(e) => { onInteract(); setNumB(Number(e.target.value)); }} className="w-16 accent-amber-400" />
-              <input type="range" min={2} max={6} value={denB} onChange={(e) => { onInteract(); const d = Number(e.target.value); setDenB(d); if (numB > d) setNumB(d); }} className="w-16 accent-amber-400" />
-            </label>
+            <>
+              <div className="flex items-center gap-1.5">
+                <span className="text-cyan-300 font-mono font-bold">A: {numA}/{denA}</span>
+                <input
+                  aria-label="First Fraction Numerator"
+                  type="range"
+                  min={1}
+                  max={denA}
+                  value={Math.min(numA, denA)}
+                  onChange={(e) => {
+                    onInteract();
+                    setNumA(Number(e.target.value));
+                  }}
+                  className="w-16 accent-cyan-400"
+                />
+                <input
+                  aria-label="First Fraction Denominator"
+                  type="range"
+                  min={2}
+                  max={6}
+                  value={denA}
+                  onChange={(e) => {
+                    onInteract();
+                    const d = Number(e.target.value);
+                    setDenA(d);
+                    if (numA > d) setNumA(d);
+                  }}
+                  className="w-16 accent-cyan-400"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-amber-300 font-mono font-bold">B: {numB}/{denB}</span>
+                <input
+                  aria-label="Second Fraction Numerator"
+                  type="range"
+                  min={1}
+                  max={denB}
+                  value={Math.min(numB, denB)}
+                  onChange={(e) => {
+                    onInteract();
+                    setNumB(Number(e.target.value));
+                  }}
+                  className="w-16 accent-amber-400"
+                />
+                <input
+                  aria-label="Second Fraction Denominator"
+                  type="range"
+                  min={2}
+                  max={6}
+                  value={denB}
+                  onChange={(e) => {
+                    onInteract();
+                    const d = Number(e.target.value);
+                    setDenB(d);
+                    if (numB > d) setNumB(d);
+                  }}
+                  className="w-16 accent-amber-400"
+                />
+              </div>
+            </>
           )}
         </div>
       </div>
 
       <div className="bg-slate-950/85 p-5 rounded-2xl border border-slate-800 min-h-[230px] flex flex-col items-center justify-center gap-4">
         {subMode === 'equivalence' && (
-          <div className="w-full max-w-md space-y-4">
+          <div data-testid="fraction-equivalence-panel" className="w-full max-w-md space-y-4">
+            <div className="text-xs font-mono text-center text-slate-200 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2">
+              <strong className="text-cyan-300">{numA}/{denA}</strong> ={' '}
+              <strong className="text-amber-300">{numA * eqMult}/{denA * eqMult}</strong>{' '}
+              <span className="text-emerald-300">({shadedPct}% of the same 1 whole)</span>
+            </div>
+
             <div>
-              <div className="text-xs text-cyan-300 font-bold mb-1">Original Fraction: {numA}/{denA}</div>
-              <div className="flex h-10 rounded-xl overflow-hidden border border-cyan-500/40">
-                {Array.from({ length: denA }).map((_, i) => (
-                  <div key={i} className={`flex-1 border-r last:border-r-0 border-slate-800 ${i < numA ? 'bg-cyan-500/50' : 'bg-slate-900'}`} />
-                ))}
+              <div className="text-xs text-cyan-300 font-bold mb-1">
+                Original Fraction: {numA}/{denA}
+              </div>
+              <div
+                data-testid="equiv-whole-base"
+                className="relative w-full h-10 rounded-xl overflow-hidden border border-cyan-500/40 bg-slate-900"
+              >
+                <div
+                  data-testid="equiv-shaded-base"
+                  style={{ width: `${(numA / denA) * 100}%` }}
+                  className="h-full bg-cyan-500/50 transition-all duration-150"
+                />
+                <div
+                  className="absolute inset-0 grid pointer-events-none"
+                  style={{ gridTemplateColumns: `repeat(${denA}, minmax(0, 1fr))` }}
+                >
+                  {Array.from({ length: denA }).map((_, i) => (
+                    <div key={i} className="border-r last:border-r-0 border-slate-950/80" />
+                  ))}
+                </div>
               </div>
             </div>
+
             <div>
               <div className="text-xs text-amber-300 font-bold mb-1">
                 Equivalent Cut (×{eqMult}): {numA * eqMult}/{denA * eqMult} (EXACT same shaded width!)
               </div>
-              <div className="flex h-10 rounded-xl overflow-hidden border border-amber-400/40">
-                {Array.from({ length: denA * eqMult }).map((_, i) => (
-                  <div key={i} className={`flex-1 border-r last:border-r-0 border-slate-950 ${i < numA * eqMult ? 'bg-amber-400/55' : 'bg-slate-900'}`} />
-                ))}
+              <div
+                data-testid="equiv-whole-scaled"
+                className="relative w-full h-10 rounded-xl overflow-hidden border border-amber-400/40 bg-slate-900"
+              >
+                <div
+                  data-testid="equiv-shaded-scaled"
+                  style={{ width: `${((numA * eqMult) / (denA * eqMult)) * 100}%` }}
+                  className="h-full bg-amber-400/55 transition-all duration-150"
+                />
+                <div
+                  className="absolute inset-0 grid pointer-events-none"
+                  style={{ gridTemplateColumns: `repeat(${denA * eqMult}, minmax(0, 1fr))` }}
+                >
+                  {Array.from({ length: denA * eqMult }).map((_, i) => (
+                    <div key={i} className="border-r last:border-r-0 border-slate-950/80" />
+                  ))}
+                </div>
               </div>
             </div>
           </div>

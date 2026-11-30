@@ -1797,9 +1797,9 @@ export const CURRICULUM_912: ConceptNode[] = [
       subtitle: 'Increase rectangle slices N from 4 to 120 and switch Left / Midpoint / Right / Trapezoid rules!',
       presetParams: { subMode: 'integral', nRects: 8, upperBound: 3.0, rule: 'midpoint' },
       discoveryPrompts: [
-        'Start at N = 4 rectangles and drag N up to 100: watch the jagged staircase error vanish toward the exact integral!',
+        'Start at N = 4 rectangles and drag N up to 120: watch the jagged staircase error vanish toward the exact integral!',
         'Compare Left vs Right Riemann sums on a rising curve—notice Midpoint & Trapezoid hit close even at small N!',
-        'Drag the upper limit b right and left: watch accumulated area F(b) grow faster wherever the curve is tallest!',
+        'Drag the upper limit b from 0 to 3.8: at b = 0 area is zero, and as b grows F(b) accumulates faster where f(x) is tallest!',
       ],
     },
     model3d: {

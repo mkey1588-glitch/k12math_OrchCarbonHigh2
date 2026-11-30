@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BookOpen, Box, Compass, PlayCircle, Swords, Waypoints, X } from 'lucide-react';
 import { useGame } from '../../state/GameContext';
 import { STAGE_ORDER, STAGES_META } from '../../data/stagesMetadata';
@@ -11,6 +11,17 @@ export const WelcomeOverlay: React.FC = () => {
     setOverworldView,
     setStageFilter,
   } = useGame();
+
+  useEffect(() => {
+    if (!showWelcomeModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWelcomeModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showWelcomeModal, setShowWelcomeModal]);
 
   if (!showWelcomeModal) return null;
 

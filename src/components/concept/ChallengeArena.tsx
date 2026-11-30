@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import confetti from 'canvas-confetti';
 import {
+  Award,
   CheckCircle2,
   Flame,
   GitBranch,
@@ -9,6 +10,7 @@ import {
   Shield,
   Sparkles,
   Star,
+  TriangleAlert,
   Trophy,
   XCircle,
 } from 'lucide-react';
@@ -16,6 +18,7 @@ import { ChallengeQuestion, ConceptNode } from '../../types/curriculum';
 import { STAGES_META } from '../../data/stagesMetadata';
 import { getConceptById } from '../../data/curriculumIndex';
 import { useGame } from '../../state/GameContext';
+import { getConceptEvidence } from '../../state/progressReducer';
 import { audioEngine } from '../../utils/audioEngine';
 import { generateProceduralWave } from '../../utils/challengeGenerator';
 
@@ -24,19 +27,39 @@ interface ChallengeArenaProps {
   onExitToAtlas: () => void;
 }
 
+function buildInitialWave(
+  concept: ConceptNode,
+  pendingTransferIndex: number | null
+): ChallengeQuestion[] {
+  const base = generateProceduralWave(concept);
+  if (
+    pendingTransferIndex !== null &&
+    concept.transferBank &&
+    concept.transferBank.length > 0
+  ) {
+    const transferItem =
+      concept.transferBank[pendingTransferIndex % concept.transferBank.length];
+    return [transferItem, ...base.filter((q) => q.id !== transferItem.id)];
+  }
+  return base;
+}
+
 export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
   concept,
   onExitToAtlas,
 }) => {
   const {
     progress,
+    recordQuestionAttempt,
     recordQuestComplete,
     incrementStreak,
     setActiveConceptId,
   } = useGame();
 
+  const evidence = getConceptEvidence(progress, concept.id);
+
   const [questions, setQuestions] = useState<ChallengeQuestion[]>(() =>
-    generateProceduralWave(concept)
+    buildInitialWave(concept, evidence.pendingTransferIndex)
   );
   const [waveIndex, setWaveIndex] = useState(0);
   const [shields, setShields] = useState(3);
@@ -44,15 +67,20 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [sliderVal, setSliderVal] = useState<number>(0);
   const [selectedCells, setSelectedCells] = useState<number[]>([]);
+  const [itemWrongAttempts, setItemWrongAttempts] = useState(0);
+  const [itemUsedHint, setItemUsedHint] = useState(false);
   const [feedback, setFeedback] = useState<{
     status: 'correct' | 'wrong';
+    outcome: 'misconception' | 'assisted_practice' | 'transfer_verified' | 'standard_correct';
+    newlyVerifiedTransfer?: boolean;
     message: string;
   } | null>(null);
   const [showHint, setShowHint] = useState(false);
   const [questComplete, setQuestComplete] = useState(false);
 
   useEffect(() => {
-    const wave = generateProceduralWave(concept);
+    const currentEv = getConceptEvidence(progress, concept.id);
+    const wave = buildInitialWave(concept, currentEv.pendingTransferIndex);
     setQuestions(wave);
     setWaveIndex(0);
     setShields(3);
@@ -62,19 +90,28 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
     setQuestComplete(false);
     setSelectedOption(null);
     setSelectedCells([]);
+    setItemWrongAttempts(0);
+    setItemUsedHint(false);
     if (wave[0]?.sliderConfig) {
       setSliderVal(wave[0].sliderConfig.min);
     }
-  }, [concept]);
+    // Reset only when switching concepts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [concept.id]);
 
   const currentQ = questions[waveIndex];
   const stageMeta = STAGES_META[concept.stage];
+  const isTransferItem = Boolean(
+    currentQ && concept.transferBank?.some((t) => t.id === currentQ.id)
+  );
 
   const resetInputsForQuestion = (q: ChallengeQuestion | undefined) => {
     setSelectedOption(null);
     setSelectedCells([]);
     setFeedback(null);
     setShowHint(false);
+    setItemWrongAttempts(0);
+    setItemUsedHint(false);
     if (q?.sliderConfig) {
       setSliderVal(Math.round(((q.sliderConfig.min + q.sliderConfig.max) / 2) * 100) / 100);
     }
@@ -108,19 +145,66 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
       }
     }
 
+    const hadPriorErrorOrHint = itemWrongAttempts > 0 || itemUsedHint;
+    const tailoredWrong =
+      !isCorrect &&
+      selectedOption !== null &&
+      currentQ.tailoredWrongFeedback?.[selectedOption]
+        ? currentQ.tailoredWrongFeedback[selectedOption]
+        : 'Not quite! Check Lyra’s tailored hint below and try again.';
+
+    const attemptResult = recordQuestionAttempt({
+      conceptId: concept.id,
+      questionId: currentQ.id,
+      isCorrect,
+      hadPriorErrorOrHintOnItem: hadPriorErrorOrHint,
+      isTransferItem,
+      hasTransferBank: Boolean(concept.transferBank && concept.transferBank.length > 0),
+      transferBankLength: concept.transferBank?.length ?? 0,
+      feedbackSummary: isCorrect ? currentQ.explanation : tailoredWrong,
+    });
+
     incrementStreak(isCorrect);
 
     if (isCorrect) {
       audioEngine.playCorrect(progress.currentStreak + 1);
       setCorrectCount((c) => c + 1);
-      setFeedback({ status: 'correct', message: currentQ.explanation });
+
+      // If learner just completed an Assisted Correction on a concept with a transfer bank,
+      // queue a fresh transfer problem immediately on the next wave!
+      if (
+        attemptResult.outcome === 'assisted_practice' &&
+        concept.transferBank &&
+        concept.transferBank.length > 0
+      ) {
+        const nextIdx = isTransferItem
+          ? ((evidence.pendingTransferIndex ?? 0) + 1) % concept.transferBank.length
+          : evidence.pendingTransferIndex ?? 0;
+        const freshTransferQ = concept.transferBank[nextIdx];
+        setQuestions((prev) => {
+          const next = [...prev];
+          if (next[waveIndex + 1]?.id !== freshTransferQ.id) {
+            next.splice(waveIndex + 1, 0, freshTransferQ);
+          }
+          return next;
+        });
+      }
+
+      setFeedback({
+        status: 'correct',
+        outcome: attemptResult.outcome,
+        newlyVerifiedTransfer: attemptResult.newlyVerifiedTransfer,
+        message: currentQ.explanation,
+      });
     } else {
       audioEngine.playWrong();
+      setItemWrongAttempts((n) => n + 1);
       setShields((s) => Math.max(0, s - 1));
       setShowHint(true);
       setFeedback({
         status: 'wrong',
-        message: 'Not quite! Check Lyra’s tailored hint below and try again.',
+        outcome: 'misconception',
+        message: tailoredWrong,
       });
     }
   };
@@ -131,7 +215,6 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
       setWaveIndex(nextIdx);
       resetInputsForQuestion(questions[nextIdx]);
     } else {
-      // Quest Victory!
       const stars = shields >= 3 ? 3 : shields >= 2 ? 2 : 1;
       const xpEarned = 100 + stars * 35;
       recordQuestComplete(concept.id, stars, xpEarned);
@@ -226,6 +309,14 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
           >
             Wave {waveIndex + 1} / {questions.length}
           </span>
+          {isTransferItem && (
+            <span
+              data-testid="fresh-transfer-pill"
+              className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-500/25 border border-indigo-400/50 text-indigo-200"
+            >
+              Fresh Transfer Check
+            </span>
+          )}
           <div className="flex items-center gap-1">
             {[1, 2, 3].map((i) => (
               <Shield
@@ -243,7 +334,10 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
 
         <button
           type="button"
-          onClick={() => setShowHint((h) => !h)}
+          onClick={() => {
+            if (!showHint) setItemUsedHint(true);
+            setShowHint((h) => !h);
+          }}
           className="text-xs px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 flex items-center gap-1 cursor-pointer"
         >
           <HelpCircle className="w-3.5 h-3.5" /> {showHint ? 'Hide Hint' : 'Ask Lyra for Hint'}
@@ -270,6 +364,7 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
                   <button
                     key={idx}
                     type="button"
+                    aria-pressed={selected}
                     disabled={feedback?.status === 'correct'}
                     onClick={() => {
                       audioEngine.playClick();
@@ -297,14 +392,16 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
           {currentQ.type === 'interactive_slider' && currentQ.sliderConfig && (
             <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-300">
+                <label htmlFor="quest-slider" className="text-xs font-semibold text-slate-300">
                   {currentQ.sliderConfig.label}
-                </span>
+                </label>
                 <span className="text-2xl font-bold font-mono text-amber-300">
                   {sliderVal} {currentQ.sliderConfig.unit}
                 </span>
               </div>
               <input
+                id="quest-slider"
+                aria-label={currentQ.sliderConfig.label}
                 type="range"
                 min={currentQ.sliderConfig.min}
                 max={currentQ.sliderConfig.max}
@@ -317,7 +414,6 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
                 }}
                 className="w-full accent-amber-400 cursor-pointer"
               />
-              {/* Visual Gauge Bar */}
               <div className="h-3 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
                 <div
                   className="h-full bg-gradient-to-r from-cyan-500 to-amber-400 transition-all"
@@ -356,6 +452,8 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
                     <button
                       key={idx}
                       type="button"
+                      aria-label={`Grid cell ${idx + 1}`}
+                      aria-pressed={active}
                       disabled={feedback?.status === 'correct'}
                       onClick={() => {
                         audioEngine.playClick();
@@ -379,9 +477,9 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
             </div>
           )}
 
-          {/* Lyra Hint */}
+          {/* Lyra Hint + Prerequisite Rescue */}
           {showHint && (
-            <div className="rounded-xl bg-amber-950/35 border border-amber-400/30 p-3 text-xs text-amber-200 flex items-start justify-between gap-3">
+            <div className="rounded-xl bg-amber-950/35 border border-amber-400/30 p-3 text-xs text-amber-200 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <strong className="text-amber-300">Lyra’s Hint:</strong> {currentQ.hint}
               </div>
@@ -391,27 +489,68 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
                   onClick={() => setActiveConceptId(rescueConcept.id)}
                   className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 font-bold flex items-center gap-1 cursor-pointer"
                 >
-                  <GitBranch className="w-3 h-3" /> Review G{rescueConcept.grade} Foundation
+                  <GitBranch className="w-3 h-3" /> Review G{rescueConcept.grade} Foundation: {rescueConcept.title.split(':')[0]}
                 </button>
               )}
             </div>
           )}
 
-          {/* Feedback Banner */}
+          {/* Feedback + Distinguishable Assessment Outcome */}
           {feedback && (
             <div
-              className={`rounded-xl p-3.5 border text-xs flex items-start gap-2.5 ${
+              data-testid="quest-feedback-box"
+              className={`rounded-xl p-3.5 border text-xs space-y-2 ${
                 feedback.status === 'correct'
                   ? 'bg-emerald-950/45 border-emerald-400/50 text-emerald-100'
                   : 'bg-rose-950/45 border-rose-400/50 text-rose-100'
               }`}
             >
-              {feedback.status === 'correct' ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              ) : (
-                <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              )}
-              <span>{feedback.message}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {feedback.outcome === 'misconception' && (
+                  <span
+                    data-testid="assessment-outcome-badge"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/25 border border-rose-400 text-rose-200 font-bold"
+                  >
+                    <TriangleAlert className="w-3.5 h-3.5" /> Outcome: Misconception Flagged
+                  </span>
+                )}
+                {feedback.outcome === 'assisted_practice' && (
+                  <span
+                    data-testid="assessment-outcome-badge"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400 text-amber-200 font-bold"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> Outcome: Assisted Correction (Practice)
+                  </span>
+                )}
+                {feedback.outcome === 'transfer_verified' && (
+                  <span
+                    data-testid="assessment-outcome-badge"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400 text-emerald-200 font-bold"
+                  >
+                    <Award className="w-3.5 h-3.5" />{' '}
+                    {feedback.newlyVerifiedTransfer
+                      ? 'Outcome: Independent Transfer Verified (+50 XP)'
+                      : 'Outcome: Independent Transfer Verified (Recorded Once)'}
+                  </span>
+                )}
+                {feedback.outcome === 'standard_correct' && (
+                  <span
+                    data-testid="assessment-outcome-badge"
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400 text-emerald-200 font-bold"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Outcome: Correct
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                {feedback.status === 'correct' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <span>{feedback.message}</span>
+              </div>
             </div>
           )}
 
@@ -424,7 +563,13 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
                 className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <Sparkles className="w-4 h-4" />
-                {waveIndex + 1 < questions.length ? 'Next Challenge Wave →' : 'Claim Mastery Stars →'}
+                {feedback.outcome === 'assisted_practice' &&
+                concept.transferBank &&
+                concept.transferBank.length > 0
+                  ? 'Next Wave: Fresh Transfer Check →'
+                  : waveIndex + 1 < questions.length
+                  ? 'Next Challenge Wave →'
+                  : 'Claim Mastery Stars →'}
               </button>
             ) : (
               <button

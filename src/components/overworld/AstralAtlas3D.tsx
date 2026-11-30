@@ -19,16 +19,37 @@ export const AstralAtlas3D: React.FC = () => {
     progress,
     stageFilter,
     strandFilter,
+    selectedConceptId,
     hoveredNodeId,
     pinnedLineageId,
     overworldView,
     pathStartId,
     pathTargetId,
     isConceptUnlocked,
+    setSelectedConceptId,
     setHoveredNodeId,
     setPinnedLineageId,
     setActiveConceptId,
   } = useGame();
+
+  const matchingConcepts = useMemo(
+    () =>
+      ALL_CONCEPTS.filter(
+        (c) =>
+          (stageFilter === 'all' || c.stage === stageFilter) &&
+          (strandFilter === 'all' || c.strand === strandFilter)
+      ),
+    [stageFilter, strandFilter]
+  );
+
+  useEffect(() => {
+    if (
+      matchingConcepts.length > 0 &&
+      !matchingConcepts.some((c) => c.id === selectedConceptId)
+    ) {
+      setSelectedConceptId(matchingConcepts[0].id);
+    }
+  }, [matchingConcepts, selectedConceptId, setSelectedConceptId]);
 
   // Active highlight set (either from Pathfinder or hovered/pinned node)
   const highlightInfo = useMemo(() => {
@@ -381,7 +402,8 @@ export const AstralAtlas3D: React.FC = () => {
         if (e.shiftKey) {
           setPinnedLineageId(hitId);
         } else {
-          setActiveConceptId(hitId);
+          setSelectedConceptId(hitId);
+          setPinnedLineageId(hitId);
         }
       }
     };
@@ -530,25 +552,28 @@ export const AstralAtlas3D: React.FC = () => {
       renderer.dispose();
       renderer.forceContextLoss();
     };
-  }, [setActiveConceptId, setHoveredNodeId, setPinnedLineageId]);
+  }, [setActiveConceptId, setHoveredNodeId, setPinnedLineageId, setSelectedConceptId]);
 
   const inspectedNode = useMemo(() => {
-    const id = hoveredNodeId || pinnedLineageId;
-    return id ? getConceptById(id) ?? null : null;
-  }, [hoveredNodeId, pinnedLineageId]);
+    const id = hoveredNodeId || pinnedLineageId || selectedConceptId;
+    return (id ? getConceptById(id) : null) ?? matchingConcepts[0] ?? ALL_CONCEPTS[0];
+  }, [hoveredNodeId, pinnedLineageId, selectedConceptId, matchingConcepts]);
+
+  const inspectedEvidence = progress.conceptEvidence?.[inspectedNode.id];
+  const inspectedExplored = progress.exploredDimensions[inspectedNode.id] ?? [];
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[radial-gradient(ellipse_at_center,_#0f172a_0%,_#050814_70%)]">
       {/* Three.js Canvas Mount */}
       <div ref={containerRef} className="w-full h-full" />
 
-      {/* Projected Screen-Space Node Badges */}
+      {/* Projected Screen-Space Node Badges (pointer-friendly; hidden from linear keyboard tab order in favor of Atlas Topic Dock) */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
         {ALL_CONCEPTS.map((concept) => {
           const stars = progress.starsByConcept[concept.id] ?? 0;
           const unlocked = isConceptUnlocked(concept.id);
           const stageMeta = STAGES_META[concept.stage];
-          const isFocus = highlightInfo.focusId === concept.id;
+          const isFocus = highlightInfo.focusId === concept.id || selectedConceptId === concept.id;
           const isAnc = highlightInfo.ancestorSet.has(concept.id);
           const isDesc = highlightInfo.descendantSet.has(concept.id);
 
@@ -559,7 +584,13 @@ export const AstralAtlas3D: React.FC = () => {
                 labelRefs.current[concept.id] = el;
               }}
               type="button"
-              onClick={() => setActiveConceptId(concept.id)}
+              tabIndex={-1}
+              aria-hidden="true"
+              onClick={() => {
+                setSelectedConceptId(concept.id);
+                setPinnedLineageId(concept.id);
+              }}
+              onDoubleClick={() => setActiveConceptId(concept.id)}
               onMouseEnter={() => setHoveredNodeId(concept.id)}
               onMouseLeave={() => setHoveredNodeId(null)}
               style={{
@@ -599,14 +630,14 @@ export const AstralAtlas3D: React.FC = () => {
         })}
       </div>
 
-      {/* Bottom-Left Astral Legend & Controls */}
-      <div className="pointer-events-auto absolute bottom-4 left-4 glass-panel rounded-2xl p-3.5 max-w-xs hidden md:block">
-        <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300 mb-1.5">
+      {/* Bottom-Left Astral Legend & Keyboard Topic Selector */}
+      <div className="pointer-events-auto absolute bottom-3 left-3 glass-panel rounded-2xl p-3 max-w-xs hidden lg:block z-20">
+        <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300 mb-1">
           <Compass className="w-4 h-4" />
           <span>3D Astral Constellation (K → 12)</span>
         </div>
         <p className="text-[11px] text-slate-300 leading-relaxed mb-2">
-          Drag to orbit · Scroll to zoom · Click any crystal or pill to launch its 4D Odyssey Chamber.
+          Drag to orbit · Scroll to zoom · Pick any topic below or click a crystal to inspect & launch.
         </p>
         <div className="grid grid-cols-2 gap-1.5 text-[10px]">
           {STAGE_ORDER.map((sId) => (
@@ -621,73 +652,101 @@ export const AstralAtlas3D: React.FC = () => {
         </div>
       </div>
 
-      {/* Bottom-Right Inspected Concept & Logical Dependency Spotlight */}
-      {inspectedNode && (
-        <div className="pointer-events-auto absolute bottom-4 right-4 glass-panel rounded-2xl p-4 w-80 md:w-96 animate-in fade-in duration-150 z-30">
-          <div className="flex items-start justify-between gap-2 mb-2">
-            <div className="flex items-center gap-2">
-              <span className="text-2xl">{inspectedNode.iconEmoji}</span>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="text-[10px] font-bold px-2 py-0.5 rounded-full text-slate-950"
-                    style={{ backgroundColor: STAGES_META[inspectedNode.stage].primaryColor }}
-                  >
-                    Grade {inspectedNode.grade} · {STAGES_META[inspectedNode.stage].name}
-                  </span>
-                  <span className="text-[10px] text-slate-400">
-                    {STRANDS_META[inspectedNode.strand].shortName}
-                  </span>
-                </div>
-                <h3 className="text-sm font-bold text-white mt-1">{inspectedNode.title}</h3>
+      {/* Reproducible Atlas Topic Dock + Selected Concept Card (fits cleanly at 390x844 and desktop) */}
+      <div className="pointer-events-auto absolute bottom-2 sm:bottom-4 left-2 right-2 lg:left-auto lg:right-4 lg:w-[400px] glass-panel rounded-2xl p-3 sm:p-4 z-30 space-y-2.5 max-h-[55vh] overflow-y-auto custom-scrollbar">
+        {/* Keyboard-accessible Topic Picker */}
+        <div className="flex items-center gap-2">
+          <label htmlFor="atlas-topic-select" className="text-[11px] font-bold text-cyan-300 whitespace-nowrap">
+            Atlas Topic:
+          </label>
+          <select
+            id="atlas-topic-select"
+            aria-label="Select Atlas Topic"
+            value={inspectedNode.id}
+            onChange={(e) => {
+              setSelectedConceptId(e.target.value);
+              setPinnedLineageId(e.target.value);
+            }}
+            className="flex-1 min-w-0 bg-slate-900/95 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-400"
+          >
+            {matchingConcepts.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.grade === 'K' ? 'Kindergarten' : `Grade ${c.grade}`} · {c.title}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Selected Concept Preview */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xl sm:text-2xl shrink-0">{inspectedNode.iconEmoji}</span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className="text-[10px] font-bold px-2 py-0.5 rounded-full text-slate-950"
+                  style={{ backgroundColor: STAGES_META[inspectedNode.stage].primaryColor }}
+                >
+                  Grade {inspectedNode.grade} · {STAGES_META[inspectedNode.stage].name}
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {STRANDS_META[inspectedNode.strand].shortName}
+                </span>
               </div>
+              <h3 data-testid="atlas-selected-title" className="text-sm font-bold text-white mt-0.5 leading-snug">
+                {inspectedNode.title}
+              </h3>
             </div>
-            {pinnedLineageId && (
-              <button
-                type="button"
-                onClick={() => setPinnedLineageId(null)}
-                className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white"
-              >
-                Unpin
-              </button>
+          </div>
+          {pinnedLineageId && (
+            <button
+              type="button"
+              onClick={() => setPinnedLineageId(null)}
+              className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 hover:text-white shrink-0"
+            >
+              Unpin
+            </button>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed line-clamp-2 hidden sm:block">
+          {inspectedNode.summary}
+        </p>
+
+        {(inspectedExplored.length > 0 || (inspectedEvidence && inspectedEvidence.status !== 'unstarted')) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+            {inspectedExplored.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 font-semibold">
+                Explored {inspectedExplored.length}/4
+              </span>
+            )}
+            {inspectedEvidence?.transferVerified && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 font-bold">
+                Transfer Verified
+              </span>
             )}
           </div>
+        )}
 
-          <p className="text-xs text-slate-300 leading-relaxed mb-3">{inspectedNode.summary}</p>
-
-          <div className="space-y-1.5 text-[11px] mb-3">
-            <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
-              <GitBranch className="w-3.5 h-3.5" />
-              <span>
-                Builds on {inspectedNode.prerequisites.length} foundation
-                {inspectedNode.prerequisites.length === 1 ? '' : 's'} · Unlocks{' '}
-                {(GRAPH_INDEX.childrenById.get(inspectedNode.id) ?? []).length} next
-              </span>
-            </div>
-            {inspectedNode.prerequisites.slice(0, 2).map((p) => {
-              const parent = getConceptById(p.fromId);
-              if (!parent) return null;
-              return (
-                <div key={p.fromId} className="text-[11px] text-slate-300 bg-slate-900/70 rounded-lg px-2.5 py-1.5 border border-amber-500/20">
-                  <span className="text-amber-300 font-semibold">
-                    From G{parent.grade} {parent.title.split(':')[0]}:
-                  </span>{' '}
-                  {p.whyNeeded}
-                </div>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setActiveConceptId(inspectedNode.id)}
-            className="w-full py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-cyan-500/20 cursor-pointer"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>Enter 4D Concept Chamber</span>
-          </button>
+        <div className="text-[11px] text-amber-300 font-semibold flex items-center gap-1.5">
+          <GitBranch className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Builds on {inspectedNode.prerequisites.length} foundation
+            {inspectedNode.prerequisites.length === 1 ? '' : 's'} · Unlocks{' '}
+            {(GRAPH_INDEX.childrenById.get(inspectedNode.id) ?? []).length} next
+          </span>
         </div>
-      )}
+
+        <button
+          type="button"
+          data-testid="atlas-launch-chamber"
+          onClick={() => setActiveConceptId(inspectedNode.id)}
+          className="w-full py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-cyan-500/20 cursor-pointer"
+        >
+          <Sparkles className="w-4 h-4 shrink-0" />
+          <span>Launch Chamber: {inspectedNode.title}</span>
+        </button>
+      </div>
     </div>
   );
 };

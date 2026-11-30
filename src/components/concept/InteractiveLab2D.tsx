@@ -25,19 +25,25 @@ interface InteractiveLab2DProps {
 }
 
 export const InteractiveLab2D: React.FC<InteractiveLab2DProps> = ({ concept, onGoTo3D }) => {
-  const { recordDimensionExplored } = useGame();
+  const { progress, recordDimensionExplored } = useGame();
   const [checkedPrompts, setCheckedPrompts] = useState<number[]>([]);
-  const [hasInteracted, setHasInteracted] = useState(false);
+  const [rewardStatus, setRewardStatus] = useState<'idle' | 'new' | 'revisit'>('idle');
+
+  const alreadyExplored = (progress.exploredDimensions[concept.id] ?? []).includes('sim2d');
 
   useEffect(() => {
     setCheckedPrompts([]);
-    setHasInteracted(false);
+    setRewardStatus(
+      (progress.exploredDimensions[concept.id] ?? []).includes('sim2d') ? 'revisit' : 'idle'
+    );
   }, [concept.id]);
 
   const handleInteract = () => {
-    if (!hasInteracted) {
-      setHasInteracted(true);
-      recordDimensionExplored(concept.id, 'sim2d');
+    const added = recordDimensionExplored(concept.id, 'sim2d');
+    if (added) {
+      setRewardStatus('new');
+    } else if (rewardStatus === 'idle') {
+      setRewardStatus('revisit');
     }
   };
 
@@ -107,9 +113,18 @@ export const InteractiveLab2D: React.FC<InteractiveLab2DProps> = ({ concept, onG
             <Sparkles className="w-3.5 h-3.5" />
             Guided Discovery Experiments ({checkedPrompts.length}/{concept.sim2d.discoveryPrompts.length})
           </h4>
-          {hasInteracted && (
-            <span className="text-[11px] font-bold text-emerald-300 bg-emerald-500/15 px-2.5 py-0.5 rounded-full">
-              +25 XP Lab Dimension Unlocked!
+          {(alreadyExplored || rewardStatus !== 'idle') && (
+            <span
+              data-testid="sim2d-exploration-status"
+              className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                rewardStatus === 'new'
+                  ? 'text-emerald-300 bg-emerald-500/15'
+                  : 'text-cyan-200 bg-cyan-500/15'
+              }`}
+            >
+              {rewardStatus === 'new'
+                ? '+25 XP Lab Exploration Recorded (Practice)!'
+                : 'Lab Exploration Recorded (Practice — No Duplicate XP)'}
             </span>
           )}
         </div>
