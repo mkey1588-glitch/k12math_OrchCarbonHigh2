@@ -266,6 +266,13 @@ export interface RewardGrant {
   shards: number;
 }
 
+export interface CampaignGoalState {
+  targetConceptId: string;
+  requestedTab: DimensionKey;
+  originView: OverworldView;
+  updatedAt: number;
+}
+
 export interface PlayerProgressState {
   starsByConcept: Record<string, number>;
   xp: number;
@@ -278,6 +285,8 @@ export interface PlayerProgressState {
   rewardLedger?: Record<string, RewardGrant>;
   untrackedXp?: number;
   untrackedShards?: number;
+  campaignGoal?: CampaignGoalState | null;
+  goalUpdatedAt?: number;
   modeUpdatedAt?: number;
   soundUpdatedAt?: number;
   unlockAllMode: boolean;

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import {
+  ArrowRight,
   Award,
   CheckCircle2,
   Flame,
@@ -10,6 +11,7 @@ import {
   Shield,
   Sparkles,
   Star,
+  Target,
   TriangleAlert,
   Trophy,
   XCircle,
@@ -21,6 +23,7 @@ import { useGame } from '../../state/GameContext';
 import { getConceptEvidence } from '../../state/progressReducer';
 import { audioEngine } from '../../utils/audioEngine';
 import { generateProceduralWave } from '../../utils/challengeGenerator';
+import { evaluateCurriculumEntry } from '../../utils/curriculumGate';
 
 interface ChallengeArenaProps {
   concept: ConceptNode;
@@ -54,7 +57,10 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
     recordQuestComplete,
     incrementStreak,
     setActiveConceptId,
+    resumeCampaignGoal,
   } = useGame();
+
+  const victoryRef = useRef<HTMLDivElement | null>(null);
 
   const evidence = getConceptEvidence(progress, concept.id);
 
@@ -78,6 +84,13 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
   const [showHint, setShowHint] = useState(false);
   const [questComplete, setQuestComplete] = useState(false);
 
+  const computeInitialSlider = (q: ChallengeQuestion | undefined): number => {
+    if (!q?.sliderConfig) return 0;
+    const { min, max, step } = q.sliderConfig;
+    const midSteps = Math.round((max - min) / 2 / step);
+    return Number((min + midSteps * step).toFixed(4));
+  };
+
   useEffect(() => {
     const currentEv = getConceptEvidence(progress, concept.id);
     const wave = buildInitialWave(concept, currentEv.pendingTransferIndex);
@@ -93,11 +106,17 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
     setItemWrongAttempts(0);
     setItemUsedHint(false);
     if (wave[0]?.sliderConfig) {
-      setSliderVal(wave[0].sliderConfig.min);
+      setSliderVal(computeInitialSlider(wave[0]));
     }
     // Reset only when switching concepts
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [concept.id]);
+
+  useEffect(() => {
+    if (questComplete) {
+      victoryRef.current?.focus();
+    }
+  }, [questComplete]);
 
   const currentQ = questions[waveIndex];
   const stageMeta = STAGES_META[concept.stage];
@@ -113,7 +132,7 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
     setItemWrongAttempts(0);
     setItemUsedHint(false);
     if (q?.sliderConfig) {
-      setSliderVal(Math.round(((q.sliderConfig.min + q.sliderConfig.max) / 2) * 100) / 100);
+      setSliderVal(computeInitialSlider(q));
     }
   };
 
@@ -244,8 +263,18 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
 
   if (questComplete) {
     const stars = shields >= 3 ? 3 : shields >= 2 ? 2 : 1;
+    const activeGoal = progress.campaignGoal;
+    const goalDecision =
+      activeGoal && activeGoal.targetConceptId !== concept.id
+        ? evaluateCurriculumEntry(activeGoal.targetConceptId, progress)
+        : null;
+
     return (
-      <div className="glass-panel rounded-2xl p-8 max-w-2xl mx-auto text-center space-y-5 my-4">
+      <div
+        ref={victoryRef}
+        tabIndex={-1}
+        className="glass-panel rounded-2xl p-6 sm:p-8 max-w-2xl mx-auto text-center space-y-5 my-4 focus:outline-none"
+      >
         <div className="w-16 h-16 rounded-2xl bg-amber-400/20 border border-amber-400/50 flex items-center justify-center mx-auto">
           <Trophy className="w-8 h-8 text-amber-300" />
         </div>
@@ -273,6 +302,50 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
         <div className="text-sm font-mono text-cyan-300">
           +{100 + stars * 35} XP · +{stars * 2} Insight Shards Earned
         </div>
+
+        {goalDecision?.concept && (
+          <div
+            data-testid="quest-goal-card"
+            className={`rounded-2xl p-4 border text-left space-y-3 ${
+              goalDecision.allowed
+                ? 'bg-emerald-950/45 border-emerald-400/50'
+                : 'bg-amber-950/35 border-amber-400/40'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-white flex items-center gap-1.5">
+                <Target className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>
+                  Campaign Goal: G{goalDecision.concept.grade} · {goalDecision.concept.title}
+                </span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                  goalDecision.allowed
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                    : 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
+                }`}
+              >
+                {goalDecision.allowed
+                  ? 'Goal Unlocked!'
+                  : `${goalDecision.metDeclaredPrerequisites.length}/${goalDecision.declaredPrerequisites.length} Direct · ${goalDecision.completedFoundations.length}/${goalDecision.totalFoundationCount} Foundations`}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="quest-resume-goal"
+              onClick={resumeCampaignGoal}
+              className="w-full px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-300 via-cyan-300 to-emerald-300 hover:from-amber-200 hover:to-emerald-200 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+            >
+              <span>
+                {goalDecision.allowed
+                  ? `Open Unlocked Goal: ${goalDecision.concept.title}`
+                  : `Resume Campaign Goal: ${goalDecision.concept.title}`}
+              </span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap justify-center gap-3 pt-2">
           <button
@@ -364,6 +437,7 @@ export const ChallengeArena: React.FC<ChallengeArenaProps> = ({
                   <button
                     key={idx}
                     type="button"
+                    data-testid={`quest-option-${idx}`}
                     aria-pressed={selected}
                     disabled={feedback?.status === 'correct'}
                     onClick={() => {

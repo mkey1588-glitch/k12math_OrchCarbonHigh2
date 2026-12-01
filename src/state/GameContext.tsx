@@ -104,6 +104,10 @@ interface GameContextValue {
   recordQuestComplete: (conceptId: string, starsEarned: number, xpEarned: number) => void;
   recordBossCleared: (stageId: CognitiveStageId, xpEarned: number) => void;
   incrementStreak: (correct: boolean) => void;
+  setCampaignGoal: (targetConceptId: string, requestedTab?: DimensionKey) => void;
+  clearCampaignGoal: () => void;
+  startPrerequisiteForGoal: (targetConceptId: string, prereqConceptId: string) => void;
+  resumeCampaignGoal: () => void;
   toggleUnlockAllMode: () => void;
   toggleSound: () => void;
   resetProgress: () => void;
@@ -132,7 +136,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [selectedConceptId, setSelectedConceptIdState] = useState<string>(initialRoute.selectedId);
   const [activeChamberTab, setActiveChamberTab] = useState<DimensionKey>(initialRoute.tab);
+  const activeChamberTabRef = useRef<DimensionKey>(activeChamberTab);
+  activeChamberTabRef.current = activeChamberTab;
   const [overworldView, setOverworldView] = useState<OverworldView>(initialRoute.view);
+  const overworldViewRef = useRef<OverworldView>(overworldView);
+  overworldViewRef.current = overworldView;
   const [stageFilter, setStageFilter] = useState<CognitiveStageId | 'all'>('all');
   const [strandFilter, setStrandFilter] = useState<StrandId | 'all'>('all');
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -233,14 +241,17 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const setActiveConceptId = useCallback((id: string | null, initialTab: DimensionKey = 'lens') => {
+  const setActiveConceptId = useCallback((id: string | null, initialTab?: DimensionKey) => {
     if (id === null) {
       setRequestedConceptId(null);
       return;
     }
     if (!getConceptById(id)) return;
+    const goal = progressRef.current.campaignGoal;
+    const resolvedTab: DimensionKey =
+      initialTab ?? (goal?.targetConceptId === id ? goal.requestedTab : 'lens');
     setSelectedConceptIdState(id);
-    setActiveChamberTab(initialTab);
+    setActiveChamberTab(resolvedTab);
     setRequestedConceptId(id);
     audioEngine.playClick();
   }, []);
@@ -299,6 +310,68 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [updateProgress]
   );
+
+  const setCampaignGoal = useCallback(
+    (targetConceptId: string, requestedTab?: DimensionKey) => {
+      if (!getConceptById(targetConceptId)) return;
+      audioEngine.playClick();
+      const now = Date.now();
+      const tabToSave = requestedTab ?? activeChamberTabRef.current;
+      const originView = overworldViewRef.current;
+      updateProgress((prev) => ({
+        ...prev,
+        campaignGoal: {
+          targetConceptId,
+          requestedTab: tabToSave,
+          originView,
+          updatedAt: now,
+        },
+        goalUpdatedAt: now,
+      }));
+    },
+    [updateProgress]
+  );
+
+  const clearCampaignGoal = useCallback(() => {
+    audioEngine.playClick();
+    const now = Date.now();
+    updateProgress((prev) => ({
+      ...prev,
+      campaignGoal: null,
+      goalUpdatedAt: now,
+    }));
+  }, [updateProgress]);
+
+  const startPrerequisiteForGoal = useCallback(
+    (targetConceptId: string, prereqConceptId: string) => {
+      if (!getConceptById(prereqConceptId)) return;
+      const existing = progressRef.current.campaignGoal;
+      if (!existing && getConceptById(targetConceptId)) {
+        const now = Date.now();
+        const tabToSave = activeChamberTabRef.current;
+        const originView = overworldViewRef.current;
+        updateProgress((prev) => ({
+          ...prev,
+          campaignGoal: {
+            targetConceptId,
+            requestedTab: tabToSave,
+            originView,
+            updatedAt: now,
+          },
+          goalUpdatedAt: now,
+        }));
+      }
+      setActiveConceptId(prereqConceptId, 'lens');
+    },
+    [updateProgress, setActiveConceptId]
+  );
+
+  const resumeCampaignGoal = useCallback(() => {
+    const goal = progressRef.current.campaignGoal;
+    if (!goal || !getConceptById(goal.targetConceptId)) return;
+    setOverworldView(goal.originView);
+    setActiveConceptId(goal.targetConceptId, goal.requestedTab);
+  }, [setActiveConceptId]);
 
   const toggleUnlockAllMode = useCallback(() => {
     audioEngine.playClick();
@@ -406,6 +479,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recordQuestComplete,
         recordBossCleared,
         incrementStreak,
+        setCampaignGoal,
+        clearCampaignGoal,
+        startPrerequisiteForGoal,
+        resumeCampaignGoal,
         toggleUnlockAllMode,
         toggleSound,
         resetProgress,

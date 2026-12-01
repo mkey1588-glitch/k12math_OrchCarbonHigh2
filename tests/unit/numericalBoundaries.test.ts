@@ -16,7 +16,11 @@ import {
   mergeProgressStates,
   normalizeProgressState,
 } from '../../src/state/progressReducer';
-import { evaluateCurriculumEntry } from '../../src/utils/curriculumGate';
+import {
+  evaluateCurriculumEntry,
+  simulateCampaignReachability,
+} from '../../src/utils/curriculumGate';
+import { ALL_CONCEPTS } from '../../src/data/curriculumIndex';
 
 describe('Riemann Integration Numerical Boundaries', () => {
   it('computes exact Left, Midpoint, Right, Trapezoid, and Exact values for b=3, N=6 within 0.0001', () => {
@@ -242,5 +246,76 @@ describe('Progress & Fraction Transfer Evidence Reducer', () => {
     });
     expect(legacy.xp).toBe(95);
     expect(legacy.insightShards).toBe(4);
+  });
+
+  it('deterministically reaches every K–12 concept from 0/87 in Campaign mode without deadlocks', () => {
+    const freshCampaign = { ...DEFAULT_PROGRESS, unlockAllMode: false };
+    for (const concept of ALL_CONCEPTS) {
+      const sim = simulateCampaignReachability(concept.id, freshCampaign);
+      expect(sim.reachable).toBe(true);
+      expect(sim.finalDecision.allowed).toBe(true);
+    }
+
+    const integralSim = simulateCampaignReachability('g12-integrals', freshCampaign);
+    expect(integralSim.reachable).toBe(true);
+    expect(integralSim.steps).toHaveLength(24);
+    expect(integralSim.steps).toContain('g5-volume-coords');
+    expect(integralSim.steps).toContain('g11-sequences-series');
+    expect(integralSim.steps).toContain('g12-derivatives');
+    expect(integralSim.finalDecision.metDeclaredPrerequisites).toHaveLength(3);
+    expect(integralSim.finalDecision.unmetPrerequisites).toHaveLength(0);
+  });
+
+  it('prevents exploration-only completions from satisfying the assessed Campaign gate', () => {
+    let state = { ...DEFAULT_PROGRESS, unlockAllMode: false };
+    for (const prereqId of ['g5-volume-coords', 'g11-sequences-series', 'g12-derivatives']) {
+      state = applyDimensionExplored(state, prereqId, 'lens').nextState;
+      state = applyDimensionExplored(state, prereqId, 'sim2d').nextState;
+      state = applyDimensionExplored(state, prereqId, 'model3d').nextState;
+      state = applyQuestionAttempt(state, {
+        conceptId: prereqId,
+        questionId: `${prereqId}-transfer`,
+        isCorrect: true,
+        hadPriorErrorOrHintOnItem: false,
+        isTransferItem: true,
+        hasTransferBank: true,
+        transferBankLength: 1,
+        feedbackSummary: 'Practice transfer without full quest mastery',
+      }).nextState;
+    }
+
+    const decision = evaluateCurriculumEntry('g12-integrals', state);
+    expect(decision.allowed).toBe(false);
+    expect(decision.unmetPrerequisites.map((p) => p.node.id)).toEqual([
+      'g12-derivatives',
+      'g11-sequences-series',
+      'g5-volume-coords',
+    ]);
+  });
+
+  it('persists, replaces, and clears Campaign Goal state cleanly across merges', () => {
+    const goalSet = normalizeProgressState({
+      ...DEFAULT_PROGRESS,
+      unlockAllMode: false,
+      campaignGoal: {
+        targetConceptId: 'g12-integrals',
+        requestedTab: 'sim2d',
+        originView: 'matrix2d',
+        updatedAt: 100,
+      },
+      goalUpdatedAt: 100,
+    });
+    const otherTabProgress = applyDimensionExplored(DEFAULT_PROGRESS, 'k-counting', 'sim2d').nextState;
+    const mergedWithGoal = mergeProgressStates(otherTabProgress, goalSet);
+    expect(mergedWithGoal.campaignGoal?.targetConceptId).toBe('g12-integrals');
+    expect(mergedWithGoal.campaignGoal?.requestedTab).toBe('sim2d');
+
+    const cleared = {
+      ...mergedWithGoal,
+      campaignGoal: null,
+      goalUpdatedAt: 200,
+    };
+    expect(mergeProgressStates(mergedWithGoal, cleared).campaignGoal).toBeNull();
+    expect(mergeProgressStates(cleared, mergedWithGoal).campaignGoal).toBeNull();
   });
 });

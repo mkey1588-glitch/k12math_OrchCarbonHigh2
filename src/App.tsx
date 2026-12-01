@@ -1,6 +1,7 @@
 import React from 'react';
 import { GameProvider, useGame } from './state/GameContext';
 import { TopCommandBar } from './components/hud/TopCommandBar';
+import { CampaignGoalBar } from './components/hud/CampaignGoalBar';
 import { WelcomeOverlay } from './components/hud/WelcomeOverlay';
 import { RealmBossModal } from './components/hud/RealmBossModal';
 import { AstralAtlas3D } from './components/overworld/AstralAtlas3D';
@@ -23,6 +24,7 @@ const NuminaShell: React.FC = () => {
       {!activeConcept && (
         <>
           <TopCommandBar />
+          <CampaignGoalBar />
           <main className="flex-1 min-h-0 relative overflow-hidden">
             {overworldView === 'atlas3d' ? (
               <AstralAtlas3D />

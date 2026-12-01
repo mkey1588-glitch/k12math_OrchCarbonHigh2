@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { getConceptById } from '../../src/data/curriculumIndex';
 
 async function setRangeValue(slider: Locator, value: number) {
   await slider.evaluate((el, v) => {
@@ -20,53 +21,137 @@ async function dismissWelcomeIfPresent(page: Page) {
   }
 }
 
-async function assertCampaignGateBlocksIntegrals(page: Page) {
+async function tabUntilTestIdFocused(page: Page, testId: string, maxTabs = 40) {
+  for (let i = 0; i < maxTabs; i++) {
+    const current = await page.evaluate(
+      () => document.activeElement?.getAttribute('data-testid') ?? ''
+    );
+    if (current === testId) return;
+    await page.keyboard.press('Tab');
+  }
+  const finalAttr = await page.evaluate(
+    () =>
+      document.activeElement?.getAttribute('data-testid') ??
+      document.activeElement?.id ??
+      document.activeElement?.tagName ??
+      ''
+  );
+  expect(finalAttr, `Expected physical Tab focus to reach data-testid="${testId}"`).toBe(testId);
+}
+
+async function tabUntilIdFocused(page: Page, id: string, maxTabs = 40) {
+  for (let i = 0; i < maxTabs; i++) {
+    const current = await page.evaluate(() => document.activeElement?.id ?? '');
+    if (current === id) return;
+    await page.keyboard.press('Tab');
+  }
+  const finalId = await page.evaluate(() => document.activeElement?.id ?? '');
+  expect(finalId, `Expected physical Tab focus to reach id="${id}"`).toBe(id);
+}
+
+async function assertCampaignGateBlocksIntegrals(
+  page: Page,
+  expectedUnmet: string[] = ['g12-derivatives', 'g11-sequences-series', 'g5-volume-coords']
+) {
   const gate = page.getByTestId('campaign-gate');
   await expect(gate).toBeVisible();
   await expect(gate).toContainText('Riemann Sums, 3D Volumes & Integrals');
   await expect(page.getByTestId('gate-unmet-prereqs')).toBeVisible();
-  await expect(page.getByTestId('gate-unmet-g12-derivatives')).toBeVisible();
-  await expect(page.getByTestId('gate-unmet-g11-sequences-series')).toBeVisible();
-  await expect(page.getByTestId('gate-unmet-g5-volume-coords')).toBeVisible();
+  for (const id of expectedUnmet) {
+    await expect(page.getByTestId(`gate-unmet-${id}`)).toBeVisible();
+  }
   await expect(page.getByTestId('calc-function')).toHaveCount(0);
 }
 
-async function completeQuestThroughUI(
-  page: Page,
-  steps: Array<
-    | { kind: 'choice'; pattern: RegExp }
-    | { kind: 'slider'; target: number }
-    | { kind: 'procedural_derivative_slider' }
-  >
-) {
+/**
+ * Completes the currently open concept's 4. Play Quest strictly through real UI interactions.
+ * Leaves the browser on the "Concept Quest Mastered!" screen so callers can assert
+ * or activate Resume Goal / Return to Atlas.
+ */
+async function solveConceptQuestInUI(page: Page, conceptId: string) {
+  const concept = getConceptById(conceptId);
+  if (!concept) throw new Error(`Unknown conceptId: ${conceptId}`);
+
   await page.getByRole('button', { name: /4\. Play Quest/i }).click();
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
-    if (step.kind === 'choice') {
-      await page.getByRole('button', { name: step.pattern }).click();
-    } else if (step.kind === 'slider') {
-      await setRangeValue(page.locator('#quest-slider'), step.target);
+
+  const waveBadge = page.getByText(/^Wave \d+ \/ \d+$/);
+  await expect(waveBadge).toBeVisible();
+  const badgeText = await waveBadge.innerText();
+  const totalMatch = badgeText.match(/Wave\s+\d+\s*\/\s*(\d+)/);
+  const totalWaves = totalMatch ? Number(totalMatch[1]) : concept.challenges.length;
+
+  for (let i = 0; i < totalWaves; i++) {
+    if (i < concept.challenges.length) {
+      const q = concept.challenges[i];
+      if (q.type === 'mission_choice') {
+        await page.getByTestId(`quest-option-${q.correctIndex}`).click();
+      } else if (q.type === 'interactive_slider' && q.sliderConfig) {
+        await setRangeValue(page.locator('#quest-slider'), q.sliderConfig.target);
+      } else if (q.type === 'grid_builder' && q.gridConfig) {
+        const { cols, targetCount, exactShape, mode } = q.gridConfig;
+        if (mode === 'rectangle' && exactShape) {
+          for (let r = 0; r < exactShape.rows; r++) {
+            for (let c = 0; c < exactShape.cols; c++) {
+              await page
+                .getByRole('button', { name: `Grid cell ${r * cols + c + 1}`, exact: true })
+                .click();
+            }
+          }
+        } else {
+          for (let idx = 1; idx <= targetCount; idx++) {
+            await page.getByRole('button', { name: `Grid cell ${idx}`, exact: true }).click();
+          }
+        }
+      }
     } else {
+      // Procedural bonus wave (k-counting, g1-make-ten, g3-mult-division, g8-pythagoras, g12-derivatives)
       const promptText = await page.locator('h3').first().innerText();
-      const match = promptText.match(/t\s*=\s*(\d+)/);
-      const tVal = match ? Number(match[1]) : 2;
-      await setRangeValue(page.locator('#quest-slider'), 6 * tVal + 2);
+      if (conceptId === 'k-counting') {
+        const m = promptText.match(/exactly\s+(\d+)\s+fireflies/i);
+        const n = m ? Number(m[1]) : 5;
+        for (let idx = 1; idx <= n; idx++) {
+          await page.getByRole('button', { name: `Grid cell ${idx}`, exact: true }).click();
+        }
+      } else if (conceptId === 'g1-make-ten') {
+        await page.getByTestId('quest-option-1').click();
+      } else if (conceptId === 'g3-mult-division') {
+        const m = promptText.match(/(\d+)\s+rows\s*×\s*(\d+)\s+columns/i);
+        const rows = m ? Number(m[1]) : 3;
+        const colsTarget = m ? Number(m[2]) : 3;
+        const gridCols = 8;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < colsTarget; c++) {
+            await page
+              .getByRole('button', { name: `Grid cell ${r * gridCols + c + 1}`, exact: true })
+              .click();
+          }
+        }
+      } else if (conceptId === 'g8-pythagoras') {
+        const m = promptText.match(/Tower is (\d+) m tall and anchor is (\d+) m away/i);
+        const a = m ? Number(m[1]) : 3;
+        const b = m ? Number(m[2]) : 4;
+        await setRangeValue(page.locator('#quest-slider'), Math.round(Math.hypot(a, b)));
+      } else if (conceptId === 'g12-derivatives') {
+        const m = promptText.match(/t\s*=\s*(\d+)/i);
+        const tVal = m ? Number(m[1]) : 2;
+        await setRangeValue(page.locator('#quest-slider'), 6 * tVal + 2);
+      }
     }
 
     await page.getByRole('button', { name: /Verify Answer/i }).click();
     await expect(page.getByTestId('assessment-outcome-badge')).toContainText(/Correct|Transfer/i);
 
-    if (i < steps.length - 1) {
+    if (i < totalWaves - 1) {
       await page.getByRole('button', { name: /Next Challenge Wave/i }).click();
     } else {
       await page.getByRole('button', { name: /Claim Mastery Stars/i }).click();
     }
   }
+
   await expect(page.getByText(/Concept Quest Mastered!/i)).toBeVisible();
-  await page.getByRole('button', { name: /Return to K–12 Astral Atlas/i }).click();
 }
 
-test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
+test.describe('NUMINA Campaign Goal Progression, Gating, Multi-Tab & Core Acceptance Paths', () => {
   test('P0: Grade 12 Riemann integration experiment matches DOM, boundaries, 4 methods, b=0, and keyboard focus', async ({
     page,
   }) => {
@@ -76,35 +161,29 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await page.goto('/');
     await dismissWelcomeIfPresent(page);
 
-    // Switch to 2D Dependency Map, filter for riemann
     await page.getByRole('button', { name: '2D Dependency Map' }).click();
     const filterInput = page.getByLabel('Filter concepts');
     await filterInput.fill('riemann');
 
-    // Title & Launch button must agree
     await expect(page.getByRole('heading', { name: /Riemann Sums, 3D Volumes & Integrals/i })).toBeVisible();
     const launchBtn = page.getByTestId('matrix-launch-chamber');
     await expect(launchBtn).toContainText('Launch Chamber: Riemann Sums, 3D Volumes & Integrals');
     await launchBtn.click();
 
-    // Open 2D Animation Lab
     await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
 
     const nSlider = page.getByLabel('Rectangles N');
     const bSlider = page.getByLabel('Upper Limit b');
 
-    // Verify documented range 4-120
     await expect(nSlider).toHaveAttribute('min', '4');
     await expect(nSlider).toHaveAttribute('max', '120');
     await expect(bSlider).toHaveAttribute('min', '0');
     await expect(bSlider).toHaveAttribute('max', '3.8');
 
-    // Verify all 4 methods exist
     for (const m of ['Left', 'Midpoint', 'Right', 'Trapezoid']) {
       await expect(page.getByRole('button', { name: m, exact: true })).toBeVisible();
     }
 
-    // Verify DOM exposes function 0.35x² + 0.5
     await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
 
     // Case A: b=3.8, N=8, Midpoint => 8.2767, 8.3017, 0.0250
@@ -116,7 +195,7 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await expect(page.getByTestId('calc-exact')).toHaveText('8.3017');
     await expect(page.getByTestId('calc-error')).toHaveText('0.0250');
 
-    // Case B: b=3, N=6 across all 4 methods
+    // Case B: b=3, N=6 across all 4 methods + exact 4.6500
     await setRangeValue(bSlider, 3);
     await setRangeValue(nSlider, 6);
     await expect(page.getByTestId('calc-interval')).toHaveText('[0, 3]');
@@ -169,7 +248,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await page.goto('/');
     await dismissWelcomeIfPresent(page);
 
-    // Select Grade 3 Fractions via Ordinary Atlas topic selector
     const atlasSelect = page.getByLabel('Select Atlas Topic');
     await atlasSelect.selectOption('g3-fractions-intro');
     await expect(page.getByTestId('atlas-selected-title')).toHaveText('Unit Fractions & Equivalence');
@@ -177,7 +255,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await expect(atlasLaunch).toContainText('Launch Chamber: Unit Fractions & Equivalence');
     await atlasLaunch.click();
 
-    // Open 2D Lab: verify stable accessible slider names & identical whole/shaded width for 1/2 and 2/4
     await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
     await expect(page.getByLabel('Numerator', { exact: true })).toHaveValue('1');
     await expect(page.getByLabel('Denominator', { exact: true })).toHaveValue('2');
@@ -191,7 +268,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     expect(Math.abs((baseShaded?.width ?? 0) - (scaledShaded?.width ?? 0))).toBeLessThan(1);
     expect(Math.abs((baseShaded?.width ?? 0) - (baseWhole?.width ?? 0) * 0.5)).toBeLessThan(2);
 
-    // Interact once (records sim2d exploration +25 XP) and revisit -> must not duplicate XP
     await setRangeValue(page.getByLabel('Equivalence Multiplier', { exact: true }), 3);
     await expect(page.getByTestId('practice-explored-badge')).toContainText('sim2d');
     const xpAfterFirstExplore = await page.evaluate(() => {
@@ -199,7 +275,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
       return saved.xp;
     });
 
-    // Leave to Atlas and re-enter 2D Lab -> XP must stay identical
     await page.getByRole('button', { name: /Astral Atlas/i }).click();
     await page.getByTestId('atlas-launch-chamber').click();
     await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
@@ -211,7 +286,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     });
     expect(xpAfterRevisit).toBe(xpAfterFirstExplore);
 
-    // 4. Play Quest: Outcome 1 -> Intentionally answer 1/6 holds more
     await page.getByRole('button', { name: /4\. Play Quest/i }).click();
     await page.getByRole('button', { name: /1\/6 holds more/i }).click();
     await page.getByRole('button', { name: /Verify Answer/i }).click();
@@ -221,19 +295,16 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await expect(page.getByRole('button', { name: /Review G2 Foundation/i })).toBeVisible();
     await expect(page.getByTestId('assessment-outcome-status')).toContainText('Misconception Flagged');
 
-    // Outcome 2 -> Fix misconception -> Assisted Correction (Practice)
     await page.getByRole('button', { name: /1\/3 holds more/i }).click();
     await page.getByRole('button', { name: /Verify Answer/i }).click();
     await expect(page.getByTestId('assessment-outcome-badge')).toContainText('Assisted Correction (Practice)');
     await expect(page.getByTestId('practice-assisted-badge')).toContainText('Assisted Corrections (Practice): 1');
 
-    // Reload mid-flow and verify Assisted Correction practice + pending fresh transfer survives!
     await page.reload();
     await expect(page.getByTestId('practice-assisted-badge')).toContainText('Assisted Corrections (Practice): 1');
     await expect(page.getByTestId('fresh-transfer-pill')).toBeVisible();
     await expect(page.getByRole('heading', { name: /School Garden Carpentry|cedar planter box/i })).toBeVisible();
 
-    // Outcome 3 -> Answer fresh transfer item (1/4 vs 1/8) unaided on first attempt
     await page.getByRole('button', { name: /1\/4 of the planter gives more room/i }).click();
     await page.getByRole('button', { name: /Verify Answer/i }).click();
     await expect(page.getByTestId('assessment-outcome-badge')).toContainText('Independent Transfer Verified (+50 XP)');
@@ -241,12 +312,10 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await expect(page.getByTestId('practice-explored-badge')).toContainText('sim2d');
     await expect(page.getByTestId('practice-assisted-badge')).toContainText('Assisted Corrections (Practice): 1');
 
-    // Reload and verify persistence
     await page.reload();
     await expect(page.getByTestId('assessment-outcome-status')).toContainText('Verified Transfer');
     await expect(page.getByTestId('practice-assisted-badge')).toContainText('Assisted Corrections (Practice): 1');
 
-    // Second tab verification: same origin shares persisted evidence & exploration
     const secondTab = await context.newPage();
     await secondTab.goto('/?concept=g3-fractions-intro&tab=quest');
     await expect(secondTab.getByTestId('assessment-outcome-status')).toContainText('Verified Transfer');
@@ -255,161 +324,247 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await secondTab.close();
   });
 
-  test('Campaign gate blocks g12-integrals at 0/87 across all paths, shows missing prerequisites + available start, and unlocks once declared prerequisites complete', async ({
+  test('Criterion 1: Full real-learner Campaign route from 0/87 through prerequisite quests, reload & nav, unlocking g12-integrals on sim2d', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await dismissWelcomeIfPresent(page);
+    await expect(page.getByTestId('hud-stars')).toHaveText('0/87');
+
+    // Switch Progression Mode to Campaign and stay in Campaign for the entire 24-quest journey
+    const modeBtn = page.getByTestId('progression-mode-toggle');
+    await expect(modeBtn).toContainText('Open K–12');
+    await modeBtn.click();
+    await expect(modeBtn).toContainText('Campaign');
+
+    // Open exact target URL
+    await page.goto('/?view=matrix2d&concept=g12-integrals&tab=sim2d');
+    await assertCampaignGateBlocksIntegrals(page);
+
+    const completedRoute: string[] = [];
+
+    for (let step = 0; step < 26; step++) {
+      const gateVisible = await page.getByTestId('campaign-gate').isVisible();
+      if (!gateVisible) break;
+
+      const startBtn = page.locator('[data-testid^="gate-start-"]').first();
+      await expect(startBtn).toBeVisible();
+      const testIdAttr = (await startBtn.getAttribute('data-testid')) ?? '';
+      const prereqId = testIdAttr.replace('gate-start-', '');
+
+      await startBtn.click();
+
+      // Verify goal is retained while inside the prerequisite chamber
+      await expect(page.getByTestId('goal-bar')).toBeVisible();
+      await expect(page.getByTestId('goal-bar')).toContainText('Riemann Sums, 3D Volumes & Integrals');
+      await expect(page.getByTestId('goal-bar')).toContainText('2D Animation Lab');
+
+      // Complete the prerequisite quest strictly through the normal UI
+      await solveConceptQuestInUI(page, prereqId);
+      completedRoute.push(prereqId);
+
+      // Click the explicit post-quest Resume Campaign Goal button to re-evaluate the gate
+      await page.getByTestId('quest-resume-goal').click();
+
+      if (completedRoute.length === 1) {
+        // Verify completed requirement appears on gate, then REFRESH and continue on same goal & mode
+        await expect(page.getByTestId('gate-completed-reqs')).toBeVisible();
+        await expect(page.getByTestId(`gate-completed-${prereqId}`)).toBeVisible();
+        await expect(page.getByTestId('gate-goal-active')).toBeVisible();
+
+        await page.reload();
+
+        await expect(page.getByTestId('campaign-gate')).toBeVisible();
+        await expect(page.getByTestId('gate-goal-active')).toBeVisible();
+        await expect(page.getByTestId(`gate-completed-${prereqId}`)).toBeVisible();
+        const savedAfterReload = await page.evaluate(() =>
+          JSON.parse(localStorage.getItem('numina_k12_save_v1') || '{}')
+        );
+        expect(savedAfterReload.unlockAllMode).toBe(false);
+        expect(savedAfterReload.campaignGoal?.targetConceptId).toBe('g12-integrals');
+        expect(savedAfterReload.campaignGoal?.requestedTab).toBe('sim2d');
+      } else if (completedRoute.length === 2) {
+        // After 2nd successive quest, verify ordinary navigation preserves goal & Resume returns to gate
+        await expect(page.getByTestId(`gate-completed-${prereqId}`)).toBeVisible();
+        await page.getByTestId('gate-return-btn').click();
+        await expect(page.getByTestId('progression-mode-toggle')).toContainText('Campaign');
+        await page.getByRole('button', { name: '3D Galaxy' }).click();
+        await expect(page.getByTestId('goal-bar')).toBeVisible();
+        await page.getByTestId('goal-bar-resume').click();
+        await expect(page.getByTestId('campaign-gate')).toBeVisible();
+      }
+    }
+
+    // Final integral chamber must now be open directly on the originally requested 2D Animation Lab (sim2d)!
+    await expect(page.getByTestId('campaign-gate')).toHaveCount(0);
+    await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
+    await expect(page.getByTestId('goal-bar-reached')).toContainText(
+      'Riemann Sums, 3D Volumes & Integrals'
+    );
+
+    // Verify full route & all three assessed declared prerequisites earned purely in Campaign
+    expect(completedRoute).toHaveLength(24);
+    expect(completedRoute).toContain('g5-volume-coords');
+    expect(completedRoute).toContain('g11-sequences-series');
+    expect(completedRoute).toContain('g12-derivatives');
+
+    const finalSaved = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('numina_k12_save_v1') || '{}')
+    );
+    expect(finalSaved.unlockAllMode).toBe(false);
+    expect(finalSaved.starsByConcept['g5-volume-coords']).toBeGreaterThan(0);
+    expect(finalSaved.starsByConcept['g11-sequences-series']).toBeGreaterThan(0);
+    expect(finalSaved.starsByConcept['g12-derivatives']).toBeGreaterThan(0);
+
+    // Return to Atlas and verify 72/87 stars and Campaign still active
+    await page.getByRole('button', { name: /Astral Atlas/i }).click();
+    await expect(page.getByTestId('hud-stars')).toHaveText('72/87');
+    await expect(page.getByTestId('progression-mode-toggle')).toContainText('Campaign');
+
+    console.log('CAMPAIGN_FULL_ROUTE=' + JSON.stringify(completedRoute));
+  });
+
+  test('Criterion 2: With 2/3 declared prerequisites met, exploration-only cannot satisfy gate across all 5 entry paths; completing 3rd opens all 5', async ({
     page,
     context,
   }) => {
     await page.goto('/');
     await dismissWelcomeIfPresent(page);
 
-    await expect(page.getByTestId('hud-stars')).toHaveText('0/87');
+    // Seed focused negative-test fixture: Campaign mode, 2 of 3 declared prerequisites met
+    // (g5-volume-coords, g11-sequences-series), plus g12-derivatives's own prerequisites so it can be explored & played
+    await page.evaluate(() => {
+      const fixture = {
+        starsByConcept: {
+          'g5-volume-coords': 3,
+          'g11-sequences-series': 3,
+          'g8-linear-functions': 3,
+          'g9-quadratics': 3,
+          'g11-unit-circle-waves': 3,
+        },
+        xp: 1025,
+        insightShards: 30,
+        currentStreak: 0,
+        bestStreak: 4,
+        exploredDimensions: {},
+        conceptEvidence: {},
+        bossClearedByStage: {},
+        campaignGoal: {
+          targetConceptId: 'g12-integrals',
+          requestedTab: 'sim2d',
+          originView: 'matrix2d',
+          updatedAt: Date.now(),
+        },
+        goalUpdatedAt: Date.now(),
+        unlockAllMode: false,
+        modeUpdatedAt: Date.now(),
+        soundEnabled: true,
+        soundUpdatedAt: 0,
+        hasSeenWelcome: true,
+      };
+      localStorage.setItem('numina_k12_save_v1', JSON.stringify(fixture));
+    });
+    await page.reload();
+    await expect(page.getByTestId('progression-mode-toggle')).toContainText('Campaign');
 
-    // Switch Progression Mode to Campaign
-    const modeBtn = page.getByTestId('progression-mode-toggle');
-    await expect(modeBtn).toContainText('Open K–12');
-    await modeBtn.click();
-    await expect(modeBtn).toContainText('Campaign');
-
-    // Path 1: Ordinary Atlas -> g12-integrals -> Launch Chamber (blocked)
-    await page.getByLabel('Select Atlas Topic').selectOption('g12-integrals');
-    await expect(page.getByTestId('atlas-locked-badge')).toBeVisible();
-    await expect(page.getByTestId('atlas-selected-title')).toHaveText(
-      'Riemann Sums, 3D Volumes & Integrals (∫)'
-    );
-    await page.getByTestId('atlas-launch-chamber').click();
-    await assertCampaignGateBlocksIntegrals(page);
-    await expect(page.getByTestId('gate-start-k-counting')).toBeVisible();
-    await page.getByTestId('gate-return-btn').click();
-    await expect(modeBtn).toContainText('Campaign');
-
-    // Path 2: 2D Dependency Map -> filter 'riemann' -> Launch Chamber (blocked with identical missing prerequisites)
-    await page.getByRole('button', { name: '2D Dependency Map' }).click();
-    await page.getByLabel('Filter concepts').fill('riemann');
-    await expect(page.getByTestId('matrix-locked-badge')).toBeVisible();
-    await page.getByTestId('matrix-launch-chamber').click();
-    await assertCampaignGateBlocksIntegrals(page);
-
-    // Path 3: Start available prerequisite from gate -> inside Kindergarten chamber click in-lesson link to g12-integrals
-    await page.getByTestId('gate-start-k-counting').click();
-    await expect(
-      page.getByRole('heading', { name: /Counting, Cardinality & Subitizing/i })
-    ).toBeVisible();
-    await page.getByTestId('lesson-link-g12-integrals').click();
-    await assertCampaignGateBlocksIntegrals(page);
-    await page.getByTestId('gate-return-btn').click();
-    await expect(modeBtn).toContainText('Campaign');
-
-    // Path 4: Direct deep link in another tab while Campaign mode is active -> blocked, and return keeps Campaign
-    const deepTab = await context.newPage();
-    await deepTab.goto('/?view=matrix2d&concept=g12-integrals&tab=sim2d');
-    await assertCampaignGateBlocksIntegrals(deepTab);
-    await deepTab.getByTestId('gate-return-btn').click();
-    await expect(deepTab.getByTestId('progression-mode-toggle')).toContainText('Campaign');
-    await deepTab.close();
-
-    // Complete all 3 declared prerequisites of g12-integrals (g5-volume-coords, g11-sequences-series, g12-derivatives)
-    await modeBtn.click();
-    await expect(modeBtn).toContainText('Open K–12');
-    await page.getByRole('button', { name: '3D Galaxy' }).click();
-
-    await page.getByLabel('Select Atlas Topic').selectOption('g5-volume-coords');
-    await page.getByTestId('atlas-launch-chamber').click();
-    await completeQuestThroughUI(page, [
-      { kind: 'slider', target: 30 },
-      { kind: 'choice', pattern: /\(4, 7\)/ },
-      { kind: 'choice', pattern: /\bB\s*4 m\b/ },
-      { kind: 'choice', pattern: /8× bigger/ },
-    ]);
-
-    await page.getByLabel('Select Atlas Topic').selectOption('g11-sequences-series');
-    await page.getByTestId('atlas-launch-chamber').click();
-    await completeQuestThroughUI(page, [
-      { kind: 'slider', target: 2 },
-      { kind: 'choice', pattern: /9 \+ 3 \+ 1/ },
-      { kind: 'choice', pattern: /12, 4, 4\/3/ },
-      { kind: 'slider', target: 20 },
-    ]);
-
-    // Verify partial progress (2/3 prerequisites met) still blocks g12-integrals in Campaign with only g12-derivatives unmet
-    await modeBtn.click();
-    await expect(modeBtn).toContainText('Campaign');
-    await page.getByLabel('Select Atlas Topic').selectOption('g12-integrals');
-    await page.getByTestId('atlas-launch-chamber').click();
-    await expect(page.getByTestId('gate-unmet-g12-derivatives')).toBeVisible();
-    await expect(page.getByTestId('gate-unmet-g5-volume-coords')).toHaveCount(0);
-    await expect(page.getByTestId('gate-unmet-g11-sequences-series')).toHaveCount(0);
-    await page.getByTestId('gate-return-btn').click();
-
-    // Complete the 3rd declared prerequisite: g12-derivatives (includes procedural wave)
-    await modeBtn.click();
-    await expect(modeBtn).toContainText('Open K–12');
+    // Complete exploration-only actions on the 3rd prerequisite (g12-derivatives) without finishing 4. Play Quest
     await page.getByLabel('Select Atlas Topic').selectOption('g12-derivatives');
     await page.getByTestId('atlas-launch-chamber').click();
-    await completeQuestThroughUI(page, [
-      { kind: 'slider', target: 12 },
-      { kind: 'choice', pattern: /maximum peak height/i },
-      { kind: 'choice', pattern: /lim\(sin h \/ h\).*radians/i },
-      { kind: 'slider', target: 5 },
-      { kind: 'procedural_derivative_slider' },
-    ]);
-
-    // Switch back to Campaign mode (9/87 stars) -> g12-integrals NOW opens across every entry path!
-    await expect(page.getByTestId('hud-stars')).toHaveText('9/87');
-    await modeBtn.click();
-    await expect(modeBtn).toContainText('Campaign');
-
-    // 1) Ordinary Atlas
-    await page.getByLabel('Select Atlas Topic').selectOption('g12-integrals');
-    await expect(page.getByTestId('atlas-locked-badge')).toHaveCount(0);
-    await page.getByTestId('atlas-launch-chamber').click();
+    await expect(page.getByTestId('practice-explored-badge')).toContainText('lens');
     await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
+    await page.getByRole('button', { name: /Drag Step h from 1\.5 down to 0\.02/i }).click();
+    await expect(page.getByTestId('practice-explored-badge')).toContainText('sim2d');
+    await page.getByRole('button', { name: /3\. 3D Model Studio/i }).click();
+    await expect(page.getByTestId('practice-explored-badge')).toContainText('model3d');
+
+    // Entry Path 1 (while inside g12-derivatives): In-lesson link -> MUST STILL BLOCK showing g12-derivatives missing
+    await page.getByRole('button', { name: /1\. Lenses & Real-Life/i }).click();
+    await page.getByTestId('lesson-link-g12-integrals').last().click();
+    await assertCampaignGateBlocksIntegrals(page, ['g12-derivatives']);
+    await expect(page.getByTestId('gate-unmet-g5-volume-coords')).toHaveCount(0);
+    await expect(page.getByTestId('gate-unmet-g11-sequences-series')).toHaveCount(0);
+    await expect(page.getByTestId('gate-completed-g5-volume-coords')).toBeVisible();
+    await expect(page.getByTestId('gate-completed-g11-sequences-series')).toBeVisible();
+    await page.getByTestId('gate-return-btn').click();
+
+    // Entry Path 2: Ordinary Atlas -> STILL BLOCKED
+    await page.getByRole('button', { name: '3D Galaxy' }).click();
+    await page.getByLabel('Select Atlas Topic').selectOption('g12-integrals');
+    await page.getByTestId('atlas-launch-chamber').click();
+    await assertCampaignGateBlocksIntegrals(page, ['g12-derivatives']);
+    await page.getByTestId('gate-return-btn').click();
+
+    // Entry Path 3: 2D Dependency Map -> STILL BLOCKED
+    await page.getByRole('button', { name: '2D Dependency Map' }).click();
+    await page.getByLabel('Filter concepts').fill('riemann');
+    await page.getByTestId('matrix-launch-chamber').click();
+    await assertCampaignGateBlocksIntegrals(page, ['g12-derivatives']);
+    await page.getByTestId('gate-return-btn').click();
+
+    // Entry Path 4: Resume Goal control -> STILL BLOCKED
+    await page.getByTestId('goal-bar-resume').click();
+    await assertCampaignGateBlocksIntegrals(page, ['g12-derivatives']);
+
+    // Entry Path 5: Shared URL in a second tab -> STILL BLOCKED
+    const sharedTab = await context.newPage();
+    await sharedTab.goto('/?view=matrix2d&concept=g12-integrals&tab=sim2d');
+    await assertCampaignGateBlocksIntegrals(sharedTab, ['g12-derivatives']);
+    await sharedTab.close();
+
+    // Now earn assessed quest stars on the 3rd prerequisite (g12-derivatives) directly from the gate
+    await page.getByTestId('gate-start-g12-derivatives').click();
+    await solveConceptQuestInUI(page, 'g12-derivatives');
+
+    // Path 1 (Resume Goal): opens g12-integrals directly on sim2d!
+    await page.getByTestId('quest-resume-goal').click();
     await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
 
-    // 2) 2D Dependency Map
+    // Path 2 (Ordinary Atlas): opens g12-integrals!
+    await page.getByRole('button', { name: /Astral Atlas/i }).click();
+    await page.getByRole('button', { name: '3D Galaxy' }).click();
+    await page.getByLabel('Select Atlas Topic').selectOption('g12-integrals');
+    await page.getByTestId('atlas-launch-chamber').click();
+    await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
+
+    // Path 3 (2D Dependency Map): opens g12-integrals!
     await page.getByRole('button', { name: /Astral Atlas/i }).click();
     await page.getByRole('button', { name: '2D Dependency Map' }).click();
     await page.getByLabel('Filter concepts').fill('riemann');
-    await expect(page.getByTestId('matrix-locked-badge')).toHaveCount(0);
     await page.getByTestId('matrix-launch-chamber').click();
-    await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
     await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
 
-    // 3) In-lesson link
+    // Path 4 (In-lesson link from g12-derivatives): opens g12-integrals!
     await page.getByRole('button', { name: /Astral Atlas/i }).click();
     await page.getByRole('button', { name: '3D Galaxy' }).click();
-    await page.getByLabel('Select Atlas Topic').selectOption('k-counting');
+    await page.getByLabel('Select Atlas Topic').selectOption('g12-derivatives');
     await page.getByTestId('atlas-launch-chamber').click();
-    await page.getByTestId('lesson-link-g12-integrals').click();
-    await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
+    await page.getByTestId('lesson-link-g12-integrals').last().click();
     await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
 
-    // 4) Direct deep link preserves Campaign mode & opens chamber
-    const unlockedDeepTab = await context.newPage();
-    await unlockedDeepTab.goto('/?view=matrix2d&concept=g12-integrals&tab=sim2d');
-    await expect(unlockedDeepTab.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
-    await unlockedDeepTab.getByRole('button', { name: /Astral Atlas/i }).click();
-    await expect(unlockedDeepTab.getByTestId('progression-mode-toggle')).toContainText('Campaign');
-    await unlockedDeepTab.close();
+    // Path 5 (Shared URL): opens g12-integrals on sim2d while preserving Campaign!
+    const unlockedTab = await context.newPage();
+    await unlockedTab.goto('/?view=matrix2d&concept=g12-integrals&tab=sim2d');
+    await expect(unlockedTab.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
+    await unlockedTab.getByRole('button', { name: /Astral Atlas/i }).click();
+    await expect(unlockedTab.getByTestId('progression-mode-toggle')).toContainText('Campaign');
+    await unlockedTab.close();
   });
 
   test('Shared URL preserves saved mode across reload & second tab, and live Campaign switch transitions open chamber immediately', async ({
     page,
     context,
   }) => {
-    // Open K-12 default enters any topic directly across reload & second tab
     await page.goto('/?view=matrix2d&concept=g12-integrals&tab=sim2d');
     await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
     await page.reload();
     await expect(page.getByTestId('calc-function')).toContainText('0.35x² + 0.5');
 
-    // Open Tab 1 on Atlas (still Open K-12) while Tab 2 holds g12-integrals lab open
     const controlTab = await context.newPage();
     await controlTab.goto('/');
     await dismissWelcomeIfPresent(controlTab);
     const controlToggle = controlTab.getByTestId('progression-mode-toggle');
     await expect(controlToggle).toContainText('Open K–12');
 
-    // Switch Tab 1 to Campaign -> Tab 2 must immediately lock the open g12-integrals chamber
     await controlToggle.click();
     await expect(controlToggle).toContainText('Campaign');
 
@@ -430,7 +585,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await tab2.goto('/');
     await dismissWelcomeIfPresent(tab2);
 
-    // Tab 1 action: explore Grade 3 Fractions (+25 lens, +25 sim2d) + unaided transfer (+50 XP)
     await tab1.getByLabel('Select Atlas Topic').selectOption('g3-fractions-intro');
     await tab1.getByTestId('atlas-launch-chamber').click();
     await tab1.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
@@ -447,7 +601,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await tab1.getByRole('button', { name: /Verify Answer/i }).click();
     await expect(tab1.getByTestId('assessment-outcome-status')).toContainText('Verified Transfer');
 
-    // Tab 2 action: explore Kindergarten Counting (+25 lens, +25 sim2d via discovery experiment) & revisit Grade 3 sim2d (must NOT duplicate +25)
     await tab2.getByLabel('Select Atlas Topic').selectOption('k-counting');
     await tab2.getByTestId('atlas-launch-chamber').click();
     await expect(tab2.getByTestId('practice-explored-badge')).toContainText('lens');
@@ -461,7 +614,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await tab2.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
     await expect(tab2.getByTestId('sim2d-exploration-status')).toContainText('No Duplicate XP');
 
-    // Close BOTH existing tabs before opening cold Tab 3
     await tab1.close();
     await tab2.close();
 
@@ -469,16 +621,13 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await coldTab.goto('/');
     await dismissWelcomeIfPresent(coldTab);
 
-    // Exact de-duplicated XP: (25+25+50 for g3-fractions-intro) + (25+25 for k-counting) = 150 XP
     await expect(coldTab.getByTestId('hud-xp')).toHaveText('150 XP');
 
-    // Verify Tab 2's Kindergarten record survived
     await coldTab.getByLabel('Select Atlas Topic').selectOption('k-counting');
     await coldTab.getByTestId('atlas-launch-chamber').click();
     await expect(coldTab.getByTestId('practice-explored-badge')).toContainText('lens');
     await expect(coldTab.getByTestId('practice-explored-badge')).toContainText('sim2d');
 
-    // Verify Tab 1's Grade 3 exploration & assessed transfer record survived
     await coldTab.getByRole('button', { name: /Astral Atlas/i }).click();
     await coldTab.getByLabel('Select Atlas Topic').selectOption('g3-fractions-intro');
     await coldTab.getByTestId('atlas-launch-chamber').click();
@@ -488,39 +637,25 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
     await coldTab.close();
   });
 
-  test('390x844 pointer + physical keyboard Tab & arrow selection reaches Grade 3 & Grade 12, filtered map matches, and core features preserved', async ({
+  test('Criterion 3: At 390x844, Tab & Enter completes goal, prerequisite, resume, replace, and exit controls alongside Grade 3/12 keyboard discovery', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
     await dismissWelcomeIfPresent(page);
 
-    // Preserved 29 concepts badge
     await expect(page.getByRole('button', { name: 'All K–12 (29)' })).toBeVisible();
 
-    // Reach Ordinary Atlas topic selector purely via physical keyboard Tab (no .focus() or .selectOption())
-    let reachedTopicSelect = false;
-    for (let i = 0; i < 30; i++) {
-      await page.keyboard.press('Tab');
-      const activeId = await page.evaluate(() => document.activeElement?.id ?? '');
-      if (activeId === 'atlas-topic-select') {
-        reachedTopicSelect = true;
-        break;
-      }
-    }
-    expect(reachedTopicSelect).toBe(true);
+    // Reach Progression Mode toggle via Tab + Enter to switch to Campaign at 390x844
+    await tabUntilTestIdFocused(page, 'progression-mode-toggle');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('progression-mode-toggle')).toContainText('Campaign');
+
+    // Continue with Tab to Ordinary Atlas topic selector (no .focus() or .selectOption())
+    await tabUntilIdFocused(page, 'atlas-topic-select');
     await expect(page.getByLabel('Select Atlas Topic')).toBeFocused();
 
-    // Move across selections using physical keyboard keys (End -> Grade 12, ArrowUp -> earlier topic, Home + ArrowDown -> Grade 3 Fractions)
-    await page.keyboard.press('End');
-    await expect(page.getByTestId('atlas-selected-title')).toHaveText(
-      'Riemann Sums, 3D Volumes & Integrals (∫)'
-    );
-    await expect(page.getByTestId('atlas-launch-chamber')).toContainText(
-      'Launch Chamber: Riemann Sums, 3D Volumes & Integrals'
-    );
-    await expect(page.getByTestId('atlas-launch-chamber')).toBeInViewport();
-
+    // Discover Grade 3 & Grade 12 with physical keyboard arrows / Home / End
     await page.keyboard.press('Home');
     let foundGrade3 = false;
     for (let step = 0; step < 29; step++) {
@@ -532,24 +667,57 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
       await page.keyboard.press('ArrowDown');
     }
     expect(foundGrade3).toBe(true);
-    await expect(page.getByTestId('atlas-launch-chamber')).toContainText(
-      'Launch Chamber: Unit Fractions & Equivalence'
-    );
     await expect(page.getByTestId('atlas-launch-chamber')).toBeInViewport();
 
-    // Pointer selection on Ordinary Atlas & Enter to launch Grade 12
     await page.keyboard.press('End');
-    await page.getByTestId('atlas-launch-chamber').focus();
+    await expect(page.getByTestId('atlas-selected-title')).toHaveText(
+      'Riemann Sums, 3D Volumes & Integrals (∫)'
+    );
+
+    // Tab to Launch Chamber and activate with Enter -> opens Campaign Gate
+    await tabUntilTestIdFocused(page, 'atlas-launch-chamber');
     await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: /2\. 2D Animation Lab/i }).click();
-    await expect(page.getByTestId('calc-function')).toBeInViewport();
-    await expect(page.getByTestId('calc-approx')).toBeInViewport();
-    await expect(page.getByRole('button', { name: 'Trapezoid', exact: true })).toBeInViewport();
+    await assertCampaignGateBlocksIntegrals(page);
 
-    // Return and verify filtered 2D Dependency Map offers the same reachable Grade 3 & Grade 12 topics by pointer at 390x844
-    await page.getByRole('button', { name: /Astral Atlas/i }).click();
+    // Inside Campaign Gate at 390x844: Tab + Enter on Set Campaign Goal
+    await tabUntilTestIdFocused(page, 'gate-set-goal');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('gate-goal-active')).toBeVisible();
+
+    // Inside Campaign Gate at 390x844: Tab + Enter on Start Available Prerequisite (k-shapes)
+    await tabUntilTestIdFocused(page, 'gate-start-k-shapes');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: /2D & 3D Shapes in Space/i })).toBeVisible();
+    await expect(page.getByTestId('goal-bar')).toBeVisible();
+
+    // Complete k-shapes 4-wave quest at 390x844, then use Tab + Enter on Resume Campaign Goal
+    await solveConceptQuestInUI(page, 'k-shapes');
+    await tabUntilTestIdFocused(page, 'quest-resume-goal');
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('campaign-gate')).toBeVisible();
+    await expect(page.getByTestId('gate-completed-k-shapes')).toBeVisible();
+
+    // Tab + Enter on Return to Atlas, then test Replace Goal & Exit Goal via Tab + Enter
+    await tabUntilTestIdFocused(page, 'gate-return-btn');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('goal-bar')).toBeVisible();
+
+    await page.getByLabel('Select Atlas Topic').selectOption('g8-pythagoras');
+    await tabUntilTestIdFocused(page, 'atlas-launch-chamber');
+    await page.keyboard.press('Enter');
+    await tabUntilTestIdFocused(page, 'gate-replace-goal');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('gate-goal-active')).toBeVisible();
+
+    await tabUntilTestIdFocused(page, 'gate-clear-goal');
+    await page.keyboard.press('Enter');
+    await tabUntilTestIdFocused(page, 'gate-return-btn');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('goal-bar')).toHaveCount(0);
+
+    // Verify filtered 2D Dependency Map offers the same Grade 3 & Grade 12 topics, plus Pathfinder & Boss Trial
     await page.getByRole('button', { name: '2D Dependency Map' }).click();
-
     await page.getByLabel('Filter concepts').fill('fraction');
     await page.getByRole('button', { name: /G3 · Unit Fractions & Equivalence/i }).click();
     await expect(page.getByTestId('matrix-launch-chamber')).toContainText(
@@ -561,7 +729,6 @@ test.describe('NUMINA P0/P1 & Campaign/Multi-Tab Acceptance Paths', () => {
       'Launch Chamber: Riemann Sums, 3D Volumes & Integrals'
     );
 
-    // Verify Pathfinder & Boss Trial remain preserved at 390x844
     await page.getByRole('button', { name: 'Pathfinder', exact: true }).click();
     await expect(page.getByText(/Logical Progression Chain/i)).toBeVisible();
 

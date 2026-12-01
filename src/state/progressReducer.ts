@@ -21,6 +21,8 @@ export const DEFAULT_PROGRESS: PlayerProgressState = {
   rewardLedger: {},
   untrackedXp: 0,
   untrackedShards: 0,
+  campaignGoal: null,
+  goalUpdatedAt: 0,
   modeUpdatedAt: 0,
   soundUpdatedAt: 0,
   unlockAllMode: true,
@@ -126,6 +128,8 @@ export function normalizeProgressState(
     rewardLedger,
     untrackedXp,
     untrackedShards,
+    campaignGoal: raw.campaignGoal ?? null,
+    goalUpdatedAt: raw.goalUpdatedAt ?? raw.campaignGoal?.updatedAt ?? 0,
     modeUpdatedAt: raw.modeUpdatedAt ?? 0,
     soundUpdatedAt: raw.soundUpdatedAt ?? 0,
     xp: totals.xp + untrackedXp,
@@ -244,6 +248,10 @@ export function mergeProgressStates(
   const untrackedShards = Math.max(a.untrackedShards ?? 0, b.untrackedShards ?? 0);
   const totals = sumRewardLedger(rewardLedger);
 
+  const goalAtA = a.goalUpdatedAt ?? a.campaignGoal?.updatedAt ?? 0;
+  const goalAtB = b.goalUpdatedAt ?? b.campaignGoal?.updatedAt ?? 0;
+  const useBGoal = goalAtB >= goalAtA;
+
   const modeAtA = a.modeUpdatedAt ?? 0;
   const modeAtB = b.modeUpdatedAt ?? 0;
   const useBMode = modeAtB >= modeAtA;
@@ -264,6 +272,8 @@ export function mergeProgressStates(
     rewardLedger,
     untrackedXp,
     untrackedShards,
+    campaignGoal: useBGoal ? (b.campaignGoal ?? null) : (a.campaignGoal ?? null),
+    goalUpdatedAt: Math.max(goalAtA, goalAtB),
     unlockAllMode: useBMode ? b.unlockAllMode : a.unlockAllMode,
     modeUpdatedAt: Math.max(modeAtA, modeAtB),
     soundEnabled: useBSound ? b.soundEnabled : a.soundEnabled,
