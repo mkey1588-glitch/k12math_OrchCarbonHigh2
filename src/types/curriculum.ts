@@ -261,6 +261,11 @@ export interface ConceptEvidence {
   lastFeedbackSummary?: string;
 }
 
+export interface RewardGrant {
+  xp: number;
+  shards: number;
+}
+
 export interface PlayerProgressState {
   starsByConcept: Record<string, number>;
   xp: number;
@@ -270,6 +275,11 @@ export interface PlayerProgressState {
   exploredDimensions: Record<string, DimensionKey[]>;
   conceptEvidence: Record<string, ConceptEvidence>;
   bossClearedByStage: Record<string, boolean>;
+  rewardLedger?: Record<string, RewardGrant>;
+  untrackedXp?: number;
+  untrackedShards?: number;
+  modeUpdatedAt?: number;
+  soundUpdatedAt?: number;
   unlockAllMode: boolean;
   soundEnabled: boolean;
   hasSeenWelcome: boolean;

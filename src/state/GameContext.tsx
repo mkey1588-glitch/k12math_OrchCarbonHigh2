@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CognitiveStageId,
   ConceptNode,
@@ -11,6 +11,11 @@ import { ALL_CONCEPTS, getConceptById, GRAPH_INDEX } from '../data/curriculumInd
 import { audioEngine } from '../utils/audioEngine';
 import { findConceptualPath } from '../utils/dependencyGraph';
 import {
+  CurriculumEntryDecision,
+  evaluateCurriculumEntry,
+  isNodeUnlocked,
+} from '../utils/curriculumGate';
+import {
   applyBossCleared,
   applyDimensionExplored,
   applyQuestComplete,
@@ -18,9 +23,10 @@ import {
   applyStreakUpdate,
   DEFAULT_PROGRESS,
   loadProgressFromStorage,
-  normalizeProgressState,
+  mergeProgressStates,
   PROGRESS_STORAGE_KEY,
   QuestionAttemptInput,
+  readRawProgressFromStorage,
 } from './progressReducer';
 
 function readInitialRouteState(): {
@@ -60,6 +66,7 @@ function readInitialRouteState(): {
 interface GameContextValue {
   progress: PlayerProgressState;
   activeConcept: ConceptNode | null;
+  blockedEntry: CurriculumEntryDecision | null;
   selectedConceptId: string;
   activeChamberTab: DimensionKey;
   overworldView: OverworldView;
@@ -118,7 +125,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const initialRoute = useMemo(() => readInitialRouteState(), []);
 
   const [progress, setProgress] = useState<PlayerProgressState>(loadProgressFromStorage);
-  const [activeConceptId, setActiveConceptIdState] = useState<string | null>(initialRoute.conceptId);
+  const progressRef = useRef<PlayerProgressState>(progress);
+  progressRef.current = progress;
+  const [requestedConceptId, setRequestedConceptId] = useState<string | null>(
+    initialRoute.conceptId
+  );
   const [selectedConceptId, setSelectedConceptIdState] = useState<string>(initialRoute.selectedId);
   const [activeChamberTab, setActiveChamberTab] = useState<DimensionKey>(initialRoute.tab);
   const [overworldView, setOverworldView] = useState<OverworldView>(initialRoute.view);
@@ -133,41 +144,41 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => !loadProgressFromStorage().hasSeenWelcome && !initialRoute.conceptId
   );
 
-  // Persist progress atomically & keep audio synced
+  // Atomic read-merge-write outside React StrictMode updater callbacks
+  // so mutations run strictly once and concurrent tabs never clobber each other
   const updateProgress = useCallback(
     (updater: (prev: PlayerProgressState) => PlayerProgressState) => {
-      setProgress((prev) => {
-        const next = updater(prev);
-        if (next === prev) return prev;
-        try {
-          localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
-        }
-        return next;
-      });
+      const storageSnap = readRawProgressFromStorage();
+      const base = storageSnap
+        ? mergeProgressStates(storageSnap, progressRef.current)
+        : progressRef.current;
+      const mutated = updater(base);
+      const next = storageSnap ? mergeProgressStates(storageSnap, mutated) : mutated;
+      progressRef.current = next;
+      try {
+        localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore quota errors
+      }
+      setProgress(next);
     },
     []
   );
 
   useEffect(() => {
     audioEngine.setEnabled(progress.soundEnabled);
-    try {
-      localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(progress));
-    } catch {
-      // Ignore
-    }
-  }, [progress]);
+  }, [progress.soundEnabled]);
 
-  // Multi-tab live sync via storage & window focus events
+  // Multi-tab live sync via storage & window focus events (merges instead of clobbering)
   useEffect(() => {
     const syncFromStorage = () => {
-      const latest = loadProgressFromStorage();
-      setProgress((prev) => {
-        const prevJson = JSON.stringify(prev);
-        const nextJson = JSON.stringify(latest);
-        return prevJson === nextJson ? prev : normalizeProgressState(latest);
-      });
+      const storageSnap = readRawProgressFromStorage();
+      if (!storageSnap) return;
+      const merged = mergeProgressStates(progressRef.current, storageSnap);
+      if (JSON.stringify(progressRef.current) !== JSON.stringify(merged)) {
+        progressRef.current = merged;
+        setProgress(merged);
+      }
     };
     const onStorage = (e: StorageEvent) => {
       if (e.key === PROGRESS_STORAGE_KEY) {
@@ -182,15 +193,15 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  // Sync URL query params for reproducible reload across views & chambers
+  // Sync URL query params for reproducible reload across views & chambers (never alters saved mode)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
     if (overworldView !== 'atlas3d') {
       params.set('view', overworldView);
     }
-    if (activeConceptId) {
-      params.set('concept', activeConceptId);
+    if (requestedConceptId) {
+      params.set('concept', requestedConceptId);
       params.set('tab', activeChamberTab);
     } else if (selectedConceptId && selectedConceptId !== 'g3-fractions-intro') {
       params.set('selected', selectedConceptId);
@@ -198,22 +209,22 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const qs = params.toString();
     const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
     window.history.replaceState(null, '', nextUrl);
-  }, [overworldView, activeConceptId, activeChamberTab, selectedConceptId]);
+  }, [overworldView, requestedConceptId, activeChamberTab, selectedConceptId]);
 
-  const activeConcept = useMemo(
-    () => (activeConceptId ? getConceptById(activeConceptId) ?? null : null),
-    [activeConceptId]
+  const entryDecision = useMemo(
+    () => evaluateCurriculumEntry(requestedConceptId, progress),
+    [requestedConceptId, progress]
   );
 
+  const activeConcept = entryDecision.allowed ? entryDecision.concept : null;
+  const blockedEntry =
+    requestedConceptId && !entryDecision.allowed && entryDecision.concept
+      ? entryDecision
+      : null;
+
   const isConceptUnlocked = useCallback(
-    (conceptId: string) => {
-      if (progress.unlockAllMode) return true;
-      const node = getConceptById(conceptId);
-      if (!node) return false;
-      if (node.prerequisites.length === 0) return true;
-      return node.prerequisites.every((p) => (progress.starsByConcept[p.fromId] ?? 0) > 0);
-    },
-    [progress.unlockAllMode, progress.starsByConcept]
+    (conceptId: string) => isNodeUnlocked(conceptId, progress),
+    [progress]
   );
 
   const setSelectedConceptId = useCallback((id: string) => {
@@ -223,12 +234,15 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const setActiveConceptId = useCallback((id: string | null, initialTab: DimensionKey = 'lens') => {
-    setActiveConceptIdState(id);
-    if (id) {
-      setSelectedConceptIdState(id);
-      setActiveChamberTab(initialTab);
-      audioEngine.playClick();
+    if (id === null) {
+      setRequestedConceptId(null);
+      return;
     }
+    if (!getConceptById(id)) return;
+    setSelectedConceptIdState(id);
+    setActiveChamberTab(initialTab);
+    setRequestedConceptId(id);
+    audioEngine.playClick();
   }, []);
 
   const recordDimensionExplored = useCallback(
@@ -288,7 +302,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const toggleUnlockAllMode = useCallback(() => {
     audioEngine.playClick();
-    updateProgress((prev) => ({ ...prev, unlockAllMode: !prev.unlockAllMode }));
+    updateProgress((prev) => ({
+      ...prev,
+      unlockAllMode: !prev.unlockAllMode,
+      modeUpdatedAt: Date.now(),
+    }));
   }, [updateProgress]);
 
   const toggleSound = useCallback(() => {
@@ -296,7 +314,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const next = !prev.soundEnabled;
       audioEngine.setEnabled(next);
       if (next) audioEngine.playClick();
-      return { ...prev, soundEnabled: next };
+      return { ...prev, soundEnabled: next, soundUpdatedAt: Date.now() };
     });
   }, [updateProgress]);
 
@@ -311,8 +329,20 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const resetProgress = useCallback(() => {
-    updateProgress(() => ({ ...DEFAULT_PROGRESS, hasSeenWelcome: true }));
-  }, [updateProgress]);
+    const fresh: PlayerProgressState = {
+      ...DEFAULT_PROGRESS,
+      hasSeenWelcome: true,
+      modeUpdatedAt: Date.now(),
+      soundUpdatedAt: Date.now(),
+    };
+    progressRef.current = fresh;
+    try {
+      localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // Ignore
+    }
+    setProgress(fresh);
+  }, []);
 
   const totalStars = useMemo(
     () => Object.values(progress.starsByConcept).reduce((acc, s) => acc + s, 0),
@@ -341,6 +371,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         progress,
         activeConcept,
+        blockedEntry,
         selectedConceptId,
         activeChamberTab,
         overworldView,

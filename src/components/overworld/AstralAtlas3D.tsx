@@ -10,6 +10,7 @@ import { STAGE_ORDER, STAGES_META, STRANDS_META } from '../../data/stagesMetadat
 import { useGame } from '../../state/GameContext';
 import { audioEngine } from '../../utils/audioEngine';
 import { findConceptualPath, getAncestors, getDescendants } from '../../utils/dependencyGraph';
+import { evaluateCurriculumEntry } from '../../utils/curriculumGate';
 import { CognitiveStageId } from '../../types/curriculum';
 
 export const AstralAtlas3D: React.FC = () => {
@@ -561,6 +562,37 @@ export const AstralAtlas3D: React.FC = () => {
 
   const inspectedEvidence = progress.conceptEvidence?.[inspectedNode.id];
   const inspectedExplored = progress.exploredDimensions[inspectedNode.id] ?? [];
+  const inspectedEntryDecision = useMemo(
+    () => evaluateCurriculumEntry(inspectedNode.id, progress),
+    [inspectedNode.id, progress]
+  );
+
+  const handleSelectTopicKeyDown = (e: React.KeyboardEvent<HTMLSelectElement>) => {
+    if (matchingConcepts.length === 0) return;
+    const currentIdx = Math.max(
+      0,
+      matchingConcepts.findIndex((c) => c.id === inspectedNode.id)
+    );
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      nextIdx = Math.min(matchingConcepts.length - 1, currentIdx + 1);
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      nextIdx = Math.max(0, currentIdx - 1);
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = matchingConcepts.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const target = matchingConcepts[nextIdx];
+      if (target) {
+        setHoveredNodeId(null);
+        setSelectedConceptId(target.id);
+        setPinnedLineageId(target.id);
+      }
+    }
+  };
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[radial-gradient(ellipse_at_center,_#0f172a_0%,_#050814_70%)]">
@@ -663,7 +695,9 @@ export const AstralAtlas3D: React.FC = () => {
             id="atlas-topic-select"
             aria-label="Select Atlas Topic"
             value={inspectedNode.id}
+            onKeyDown={handleSelectTopicKeyDown}
             onChange={(e) => {
+              setHoveredNodeId(null);
               setSelectedConceptId(e.target.value);
               setPinnedLineageId(e.target.value);
             }}
@@ -713,8 +747,20 @@ export const AstralAtlas3D: React.FC = () => {
           {inspectedNode.summary}
         </p>
 
-        {(inspectedExplored.length > 0 || (inspectedEvidence && inspectedEvidence.status !== 'unstarted')) && (
+        {(inspectedExplored.length > 0 ||
+          (inspectedEvidence && inspectedEvidence.status !== 'unstarted') ||
+          !inspectedEntryDecision.allowed) && (
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+            {!inspectedEntryDecision.allowed && (
+              <span
+                data-testid="atlas-locked-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40 font-bold"
+              >
+                <Lock className="w-3 h-3" />
+                Campaign Locked · {inspectedEntryDecision.unmetPrerequisites.length} Prereq
+                {inspectedEntryDecision.unmetPrerequisites.length === 1 ? '' : 's'}
+              </span>
+            )}
             {inspectedExplored.length > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 font-semibold">
                 Explored {inspectedExplored.length}/4

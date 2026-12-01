@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, GitBranch, Layers, Search, Sparkles, Star, Waypoints } from 'lucide-react';
+import { ArrowRight, GitBranch, Layers, Lock, Search, Sparkles, Star, Waypoints } from 'lucide-react';
 import { ALL_CONCEPTS, getConceptById, GRAPH_INDEX } from '../../data/curriculumIndex';
 import { STAGES_META, STRAND_ORDER, STRANDS_META } from '../../data/stagesMetadata';
 import { useGame } from '../../state/GameContext';
 import { ALL_GRADES } from '../../types/curriculum';
 import { findConceptualPath, getAncestors, getDescendants } from '../../utils/dependencyGraph';
+import { evaluateCurriculumEntry } from '../../utils/curriculumGate';
 
 const COL_W = 154;
 const ROW_H = 240;
@@ -21,6 +22,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
     selectedConceptId,
     pathStartId,
     pathTargetId,
+    isConceptUnlocked,
     setSelectedConceptId,
     setPathStartId,
     setPathTargetId,
@@ -110,6 +112,10 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
   }, [selectedId]);
 
   const selectedConcept = getConceptById(selectedId) ?? ALL_CONCEPTS[0];
+  const selectedEntryDecision = useMemo(
+    () => evaluateCurriculumEntry(selectedConcept.id, progress),
+    [selectedConcept.id, progress]
+  );
 
   const svgWidth = PAD_X + ALL_GRADES.length * COL_W + 60;
   const svgHeight = PAD_Y + STRAND_ORDER.length * ROW_H + 50;
@@ -429,6 +435,9 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
                   <div className="flex items-center justify-between gap-1 mb-1">
                     <span className="text-sm">{c.iconEmoji}</span>
                     <div className="flex items-center gap-1">
+                      {!isConceptUnlocked(c.id) && (
+                        <Lock className="w-2.5 h-2.5 text-amber-300" aria-label="Campaign Locked" />
+                      )}
                       {stars > 0 && (
                         <span className="text-[10px] text-amber-300 font-bold flex items-center">
                           <Star className="w-2.5 h-2.5 fill-amber-300 mr-0.5" />
@@ -484,6 +493,7 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
                       </div>
                       <button
                         type="button"
+                        data-testid={`pathfinder-open-${step.node.id}`}
                         onClick={() => setActiveConceptId(step.node.id)}
                         className="px-2 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500 hover:text-slate-950 text-[10px] font-bold cursor-pointer"
                       >
@@ -516,6 +526,19 @@ export const KnowledgeGraph2D: React.FC<{ initialTab?: 'matrix' | 'pathfinder' }
                 </div>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed mb-3">{selectedConcept.summary}</p>
+
+              {!selectedEntryDecision.allowed && (
+                <div
+                  data-testid="matrix-locked-badge"
+                  className="mb-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-bold"
+                >
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>
+                    Campaign Locked · {selectedEntryDecision.unmetPrerequisites.length} Prereq
+                    {selectedEntryDecision.unmetPrerequisites.length === 1 ? '' : 's'} Needed
+                  </span>
+                </div>
+              )}
 
               <button
                 type="button"

@@ -6,10 +6,12 @@ import { RealmBossModal } from './components/hud/RealmBossModal';
 import { AstralAtlas3D } from './components/overworld/AstralAtlas3D';
 import { KnowledgeGraph2D } from './components/overworld/KnowledgeGraph2D';
 import { ConceptChamber } from './components/concept/ConceptChamber';
+import { CampaignGateModal } from './components/concept/CampaignGateModal';
 
 const NuminaShell: React.FC = () => {
   const {
     activeConcept,
+    blockedEntry,
     overworldView,
     activeBossStage,
     setActiveBossStage,
@@ -34,8 +36,11 @@ const NuminaShell: React.FC = () => {
         </>
       )}
 
-      {/* 4-Dimensional Concept Odyssey Chamber */}
+      {/* 4-Dimensional Concept Odyssey Chamber (only mounts when curriculum entry gate allows) */}
       {activeConcept && <ConceptChamber concept={activeConcept} />}
+
+      {/* Unified Campaign Prerequisite Gate across Atlas, 2D Map, in-lesson links, deep links & live mode switch */}
+      {blockedEntry && <CampaignGateModal decision={blockedEntry} />}
 
       {/* Welcome & Quick-Start Guide */}
       <WelcomeOverlay />

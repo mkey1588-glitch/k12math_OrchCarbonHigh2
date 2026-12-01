@@ -10,9 +10,13 @@ import {
 } from '../../src/utils/riemannCalc';
 import {
   applyDimensionExplored,
+  applyQuestComplete,
   applyQuestionAttempt,
   DEFAULT_PROGRESS,
+  mergeProgressStates,
+  normalizeProgressState,
 } from '../../src/state/progressReducer';
+import { evaluateCurriculumEntry } from '../../src/utils/curriculumGate';
 
 describe('Riemann Integration Numerical Boundaries', () => {
   it('computes exact Left, Midpoint, Right, Trapezoid, and Exact values for b=3, N=6 within 0.0001', () => {
@@ -146,5 +150,97 @@ describe('Progress & Fraction Transfer Evidence Reducer', () => {
     });
     expect(step4.newlyVerifiedTransfer).toBe(false);
     expect(step4.nextState.xp).toBe(50);
+  });
+
+  it('enforces unified Campaign prerequisites and surfaces available foundations for g12-integrals', () => {
+    const campaignFresh = { ...DEFAULT_PROGRESS, unlockAllMode: false };
+    const blocked = evaluateCurriculumEntry('g12-integrals', campaignFresh);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.mode).toBe('campaign');
+    expect(blocked.unmetPrerequisites.map((p) => p.node.id)).toEqual([
+      'g12-derivatives',
+      'g11-sequences-series',
+      'g5-volume-coords',
+    ]);
+    expect(blocked.availableToStart.map((n) => n.id)).toContain('k-counting');
+    expect(blocked.availableToStart.map((n) => n.id)).toContain('k-shapes');
+
+    // Partial declared prerequisites still keep g12-integrals locked
+    const partial = evaluateCurriculumEntry('g12-integrals', {
+      ...campaignFresh,
+      starsByConcept: {
+        'g5-volume-coords': 2,
+        'g11-sequences-series': 3,
+      },
+    });
+    expect(partial.allowed).toBe(false);
+    expect(partial.unmetPrerequisites.map((p) => p.node.id)).toEqual(['g12-derivatives']);
+
+    // Completing all 3 declared prerequisites unlocks g12-integrals in Campaign mode
+    const unlocked = evaluateCurriculumEntry('g12-integrals', {
+      ...campaignFresh,
+      starsByConcept: {
+        'g5-volume-coords': 2,
+        'g11-sequences-series': 3,
+        'g12-derivatives': 3,
+      },
+    });
+    expect(unlocked.allowed).toBe(true);
+    expect(unlocked.unmetPrerequisites).toHaveLength(0);
+
+    // Open K-12 always permits direct entry
+    const open = evaluateCurriculumEntry('g12-integrals', {
+      ...DEFAULT_PROGRESS,
+      unlockAllMode: true,
+    });
+    expect(open.allowed).toBe(true);
+  });
+
+  it('merges concurrent two-tab progress without losing records or duplicating repeat rewards', () => {
+    const tab1Explored = applyDimensionExplored(
+      DEFAULT_PROGRESS,
+      'g3-fractions-intro',
+      'sim2d'
+    ).nextState;
+    const tab1Done = applyQuestionAttempt(tab1Explored, {
+      conceptId: 'g3-fractions-intro',
+      questionId: 'g3f-transfer-1',
+      isCorrect: true,
+      hadPriorErrorOrHintOnItem: false,
+      isTransferItem: true,
+      hasTransferBank: true,
+      transferBankLength: 3,
+      feedbackSummary: '1/4 > 1/8',
+    }).nextState;
+
+    // Tab 2 started before Tab 1 wrote: explores k-counting AND revisits g3-fractions-intro sim2d
+    const tab2A = applyDimensionExplored(DEFAULT_PROGRESS, 'k-counting', 'sim2d').nextState;
+    const tab2B = applyDimensionExplored(tab2A, 'g3-fractions-intro', 'sim2d').nextState;
+    const tab2Done = applyQuestComplete(tab2B, 'k-counting', 3, 205);
+
+    const merged = mergeProgressStates(tab1Done, tab2Done);
+    expect(merged.exploredDimensions['g3-fractions-intro']).toEqual(['sim2d']);
+    expect(merged.exploredDimensions['k-counting']).toEqual(['sim2d', 'quest']);
+    expect(merged.conceptEvidence['g3-fractions-intro'].transferVerified).toBe(true);
+    expect(merged.starsByConcept['k-counting']).toBe(3);
+    // Exact de-duplicated total: 25 (g3 sim2d) + 50 (g3 transfer) + 25 (kc sim2d) + 205 (kc quest) = 305
+    expect(merged.xp).toBe(305);
+
+    // Mode switch timestamp resolves explicitly
+    const openState = { ...merged, unlockAllMode: true, modeUpdatedAt: 100 };
+    const campaignState = { ...merged, unlockAllMode: false, modeUpdatedAt: 200 };
+    expect(mergeProgressStates(openState, campaignState).unlockAllMode).toBe(false);
+    expect(mergeProgressStates(campaignState, openState).unlockAllMode).toBe(false);
+
+    // Legacy save normalization preserves XP without inflation
+    const legacy = normalizeProgressState({
+      xp: 95,
+      insightShards: 4,
+      exploredDimensions: { 'g3-fractions-intro': ['sim2d'] },
+      starsByConcept: {},
+      conceptEvidence: {},
+    });
+    expect(legacy.xp).toBe(95);
+    expect(legacy.insightShards).toBe(4);
   });
 });

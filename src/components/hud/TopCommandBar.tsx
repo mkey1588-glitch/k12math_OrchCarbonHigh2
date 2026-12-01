@@ -139,6 +139,7 @@ export const TopCommandBar: React.FC = () => {
 
           <button
             type="button"
+            data-testid="progression-mode-toggle"
             aria-label={progress.unlockAllMode ? 'Progression Mode: Open K–12' : 'Progression Mode: Campaign'}
             onClick={toggleUnlockAllMode}
             className={`px-2 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer border ${
@@ -148,7 +149,7 @@ export const TopCommandBar: React.FC = () => {
             }`}
           >
             {progress.unlockAllMode ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-            <span className="hidden xl:inline">
+            <span className="inline whitespace-nowrap">
               {progress.unlockAllMode ? 'Open K–12' : 'Campaign'}
             </span>
           </button>

@@ -13,7 +13,22 @@ pnpm run dev
 Production build & typecheck:
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm run build
+```
+
+## Verification & Automated Tests
+
+```bash
+pnpm run verify:curriculum
+pnpm run test:unit
+pnpm run test:e2e
+```
+
+To run the end-to-end browser suite directly against the live production deployment:
+
+```bash
+PLAYWRIGHT_BASE_URL=https://k12math-orchcarbonhigh2.vercel.app pnpm run test:e2e
 ```
 
 ## Architecture & Pedagogical Design

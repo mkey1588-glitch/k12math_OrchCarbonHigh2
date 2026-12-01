@@ -13,6 +13,7 @@ import { STAGES_META, STRANDS_META } from '../../data/stagesMetadata';
 import { getConceptById, GRAPH_INDEX } from '../../data/curriculumIndex';
 import { MathFormula } from '../common/MathFormula';
 import { computeRealWorldScenario } from '../../utils/realWorldCalc';
+import { getDescendants } from '../../utils/dependencyGraph';
 import { useGame } from '../../state/GameContext';
 import { audioEngine } from '../../utils/audioEngine';
 
@@ -213,6 +214,12 @@ export const UnderstandView: React.FC<UnderstandViewProps> = ({ concept, onSwitc
   const calc = concept.realWorld.calculatorConfig;
   const calcOut = computeRealWorldScenario(calc.computeId, val1, val2);
   const children = GRAPH_INDEX.childrenById.get(concept.id) ?? [];
+  const summitIntegralTarget =
+    concept.id !== 'g12-integrals' &&
+    !children.some((ch) => ch.toId === 'g12-integrals') &&
+    getDescendants(concept.id, GRAPH_INDEX).some((d) => d.node.id === 'g12-integrals')
+      ? getConceptById('g12-integrals') ?? null
+      : null;
 
   return (
     <div className="space-y-6 pb-8">
@@ -440,6 +447,7 @@ export const UnderstandView: React.FC<UnderstandViewProps> = ({ concept, onSwitc
                   <button
                     key={p.fromId}
                     type="button"
+                    data-testid={`lesson-link-${parent.id}`}
                     onClick={() => setActiveConceptId(parent.id)}
                     className="w-full text-left rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-amber-500/25 p-2.5 transition cursor-pointer"
                   >
@@ -473,6 +481,7 @@ export const UnderstandView: React.FC<UnderstandViewProps> = ({ concept, onSwitc
                   <button
                     key={b.targetId}
                     type="button"
+                    data-testid={`lesson-link-${target.id}`}
                     onClick={() => setActiveConceptId(target.id)}
                     className="w-full text-left rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-pink-500/25 p-2.5 transition cursor-pointer"
                   >
@@ -495,7 +504,7 @@ export const UnderstandView: React.FC<UnderstandViewProps> = ({ concept, onSwitc
             <ArrowRight className="w-3.5 h-3.5" />
             Unlocks Next ({children.length})
           </h4>
-          {children.length === 0 ? (
+          {children.length === 0 && !summitIntegralTarget ? (
             <p className="text-xs text-slate-400">Summit of the K–12 Astral Codex! Ready for the Architect Boss Trial.</p>
           ) : (
             <div className="space-y-2">
@@ -506,6 +515,7 @@ export const UnderstandView: React.FC<UnderstandViewProps> = ({ concept, onSwitc
                   <button
                     key={ch.toId}
                     type="button"
+                    data-testid={`lesson-link-${child.id}`}
                     onClick={() => setActiveConceptId(child.id)}
                     className="w-full text-left rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-emerald-500/25 p-2.5 transition cursor-pointer"
                   >
@@ -519,6 +529,24 @@ export const UnderstandView: React.FC<UnderstandViewProps> = ({ concept, onSwitc
                   </button>
                 );
               })}
+              {summitIntegralTarget && (
+                <button
+                  type="button"
+                  data-testid="lesson-link-g12-integrals"
+                  onClick={() => setActiveConceptId(summitIntegralTarget.id)}
+                  className="w-full text-left rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-cyan-500/30 p-2.5 transition cursor-pointer"
+                >
+                  <div className="text-xs font-bold text-cyan-200 flex items-center justify-between">
+                    <span>
+                      {summitIntegralTarget.iconEmoji} G{summitIntegralTarget.grade} · {summitIntegralTarget.title}
+                    </span>
+                    <span className="text-[10px] text-cyan-400">Horizon →</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Long-range K–12 Horizon: builds up to Grade 12 Riemann Sums &amp; Definite Integrals.
+                  </p>
+                </button>
+              )}
             </div>
           )}
         </div>
